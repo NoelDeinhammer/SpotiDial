@@ -1,0 +1,20 @@
+# Build outputs (published via GitHub Releases)
+SpotifyVolumeKnob.exe
+SpotifyVolumeKnob-*.exe
+SpotifyVolumeKnob-Portable.zip
+_stage/
+*.pdb
+*.ico
+
+# Local user configuration
+settings.ini
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vs/
+*.user
+*.suo
+bin/
+obj/

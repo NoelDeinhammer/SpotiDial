@@ -1,0 +1,243 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+
+namespace SpotifyVolumeKnob
+{
+    public static class Lang
+    {
+        private static string _current = "en";
+        private static readonly Dictionary<string, string> En = new Dictionary<string, string>();
+        private static readonly Dictionary<string, string> De = new Dictionary<string, string>();
+
+        public static string Current
+        {
+            get { return _current; }
+            set { _current = (value == "de") ? "de" : "en"; }
+        }
+
+        public static string DetectDefault()
+        {
+            try
+            {
+                return CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "de" ? "de" : "en";
+            }
+            catch
+            {
+                return "en";
+            }
+        }
+
+        public static string T(string key)
+        {
+            string val;
+            Dictionary<string, string> dict = _current == "de" ? De : En;
+            if (dict.TryGetValue(key, out val)) return val;
+            if (En.TryGetValue(key, out val)) return val;
+            return key;
+        }
+
+        public static string F(string key, params object[] args)
+        {
+            return string.Format(T(key), args);
+        }
+
+        private static void Add(string key, string en, string de)
+        {
+            En[key] = en;
+            De[key] = de;
+        }
+
+        static Lang()
+        {
+            Add("app.title", "Spotify Volume Knob", "Spotify Volume Knob");
+            Add("tag.portable", "Portable", "Portable");
+            Add("tab.general", "General", "Allgemein");
+            Add("tab.appearance", "Appearance", "Aussehen");
+            Add("tab.controls", "Controls", "Steuerung");
+
+            Add("sec.hotkey", "HOLD HOTKEY", "HALTE-TASTE");
+            Add("sec.step", "VOLUME STEP", "LAUTSTÄRKE-SCHRITT");
+            Add("sec.behavior", "BEHAVIOR", "VERHALTEN");
+            Add("sec.language", "LANGUAGE", "SPRACHE");
+            Add("opt.wheel", "Also use mouse wheel", "Auch Mausrad verwenden");
+            Add("opt.wheel.sub", "Hold hotkey + scroll to change Spotify volume", "Halte-Taste + Scrollen ändert die Spotify-Lautstärke");
+            Add("opt.startup", "Start with Windows", "Mit Windows starten");
+            Add("opt.startup.sub", "Launch quietly in the system tray", "Startet leise im Infobereich");
+            Add("gen.tip", "Tip: double-click the tray icon to open these settings.", "Tipp: Doppelklick auf das Tray-Symbol öffnet diese Einstellungen.");
+
+            Add("sec.overlay", "OVERLAY", "OVERLAY");
+            Add("opt.osd", "Show volume overlay", "Lautstärke-Overlay anzeigen");
+            Add("opt.osd.sub", "Liquid glass pill whenever something changes", "Liquid-Glass-Pille bei jeder Änderung");
+            Add("opt.track", "Show current track", "Aktuellen Titel anzeigen");
+            Add("opt.track.sub", "Animated song title, artist & equalizer bars", "Animierter Songtitel, Künstler & Equalizer");
+            Add("opt.trackpop", "Popup on track change", "Bei Titelwechsel einblenden");
+            Add("opt.trackpop.sub", "Briefly show the overlay when a new song starts", "Overlay kurz zeigen, wenn ein neuer Song startet");
+            Add("osd.paused", "Paused", "Pausiert");
+            Add("sec.accent", "ACCENT COLOR", "AKZENTFARBE");
+            Add("sec.size", "SIZE", "GRÖSSE");
+            Add("sec.autohide", "AUTO-HIDE AFTER", "AUSBLENDEN NACH");
+            Add("sec.position", "POSITION", "POSITION");
+            Add("btn.reposition", "Drag to reposition", "Per Drag verschieben");
+            Add("btn.preview", "Preview", "Vorschau");
+            Add("btn.reset", "Reset", "Zurücksetzen");
+            Add("pos.default", "Default position (bottom center)", "Standardposition (unten mittig)");
+            Add("pos.saved", "Saved position: {0}, {1}", "Gespeicherte Position: {0}, {1}");
+            Add("pos.hint", "Click or drag on the mini screen", "Auf den Mini-Bildschirm klicken oder ziehen");
+
+            Add("ctl.hint", "Click a shortcut to change it  ·  × removes  ·  + adds", "Kürzel anklicken zum Ändern  ·  × entfernt  ·  + fügt hinzu");
+            Add("ctl.press", "Press keys…", "Tasten drücken…");
+            Add("ctl.recording", "Press your combo now  ·  Esc cancels", "Jetzt Kombination drücken  ·  Esc bricht ab");
+            Add("ctl.reset", "Reset to defaults", "Standard wiederherstellen");
+            Add("ctl.replaced", "That combo was used elsewhere – moved here", "Kombination war schon belegt – hierher verschoben");
+            Add("ctl.invalid", "Left/right click needs a held key or button", "Links-/Rechtsklick braucht eine gehaltene Taste");
+            Add("ctl.restored", "Default shortcuts restored", "Standard-Kürzel wiederhergestellt");
+            Add("ctl.saved", "Shortcut saved", "Kürzel gespeichert");
+
+            Add("action.VolumeUp", "Volume up", "Lauter");
+            Add("action.VolumeDown", "Volume down", "Leiser");
+            Add("action.PlayPause", "Play / Pause", "Play / Pause");
+            Add("action.NextTrack", "Next track", "Nächster Titel");
+            Add("action.PrevTrack", "Previous track", "Vorheriger Titel");
+            Add("action.Mute", "Mute", "Stumm");
+            Add("action.Preset25", "Volume 25%", "Lautstärke 25%");
+            Add("action.Preset50", "Volume 50%", "Lautstärke 50%");
+            Add("action.Preset75", "Volume 75%", "Lautstärke 75%");
+            Add("action.Preset100", "Volume 100%", "Lautstärke 100%");
+
+            Add("hold.Ctrl", "Ctrl", "Strg");
+            Add("hold.Alt", "Alt", "Alt");
+            Add("hold.Shift", "Shift", "Shift");
+            Add("hold.Win", "Win", "Win");
+            Add("hold.CtrlShift", "Ctrl+Shift", "Strg+Shift");
+            Add("hold.CtrlAlt", "Ctrl+Alt", "Strg+Alt");
+            Add("hold.MouseMiddle", "Middle", "Mitte");
+            Add("hold.MouseX1", "Back", "Zurück");
+            Add("hold.MouseX2", "Forward", "Vor");
+            Add("hold.MouseRight", "Right", "Rechts");
+
+            Add("input.MouseLeft", "Left click", "Linksklick");
+            Add("input.MouseRight", "Right click", "Rechtsklick");
+            Add("input.MouseMiddle", "Middle click", "Mittelklick");
+            Add("input.MouseX1", "Back btn", "Zurück-Taste");
+            Add("input.MouseX2", "Forward btn", "Vor-Taste");
+            Add("input.WheelUp", "Wheel ↑", "Rad ↑");
+            Add("input.WheelDown", "Wheel ↓", "Rad ↓");
+
+            Add("key.knob", "Knob press", "Knopfdruck");
+            Add("key.volup", "Vol +", "Vol +");
+            Add("key.voldown", "Vol −", "Vol −");
+            Add("key.space", "Space", "Leertaste");
+            Add("key.enter", "Enter", "Enter");
+            Add("key.tab", "Tab", "Tab");
+            Add("key.del", "Del", "Entf");
+            Add("key.ins", "Ins", "Einfg");
+            Add("key.home", "Home", "Pos1");
+            Add("key.end", "End", "Ende");
+            Add("key.pgup", "PgUp", "Bild ↑");
+            Add("key.pgdn", "PgDn", "Bild ↓");
+            Add("key.back", "Backspace", "Rücktaste");
+            Add("key.esc", "Esc", "Esc");
+            Add("key.mplay", "Media Play", "Medien Play");
+            Add("key.mnext", "Media Next", "Medien Weiter");
+            Add("key.mprev", "Media Prev", "Medien Zurück");
+            Add("key.mstop", "Media Stop", "Medien Stopp");
+
+            Add("osd.muted", "Muted", "Stumm");
+            Add("osd.nosession", "No active audio session", "Keine aktive Audiositzung");
+            Add("osd.dragmove", "Drag to move", "Ziehen zum Verschieben");
+            Add("osd.dragplace", "Drag to place", "Ziehen zum Platzieren");
+            Add("osd.done", "Done", "Fertig");
+
+            Add("tray.header", "Spotify Volume  ·  hold {0}", "Spotify-Lautstärke  ·  halte {0}");
+            Add("tray.settings", "Open settings…", "Einstellungen öffnen…");
+            Add("tray.move", "Move overlay…", "Overlay verschieben…");
+            Add("tray.preview", "Preview overlay", "Overlay-Vorschau");
+            Add("tray.reload", "Reload hotkeys", "Hotkeys neu laden");
+            Add("tray.osd", "Show volume overlay", "Lautstärke-Overlay anzeigen");
+            Add("tray.startup", "Start with Windows", "Mit Windows starten");
+            Add("tray.exit", "Exit", "Beenden");
+            Add("tray.tooltip", "Spotify Volume Knob – hold {0}", "Spotify Volume Knob – halte {0}");
+            Add("balloon", "Hold {0} + turn your volume knob. Double-click the tray icon for settings.",
+                           "Halte {0} und dreh am Lautstärkerad. Doppelklick aufs Tray-Symbol öffnet die Einstellungen.");
+
+            Add("lang.de", "Deutsch", "Deutsch");
+            Add("lang.en", "English", "English");
+        }
+
+        public static string ActionName(ActionKind a)
+        {
+            return T("action." + a.ToString());
+        }
+
+        public static string HoldName(HoldKind h, HoldKind main)
+        {
+            HoldKind r = Bindings.Resolve(h, main);
+            if (r == HoldKind.None || r == HoldKind.Main) return "";
+            return T("hold." + r.ToString());
+        }
+
+        public static string InputName(InputKind input, int vk)
+        {
+            if (input == InputKind.Key) return KeyName(vk);
+            return T("input." + input.ToString());
+        }
+
+        public static string BindingText(KeyBinding b, HoldKind main)
+        {
+            string hold = HoldName(b.Hold, main);
+            string input = InputName(b.Input, b.Vk);
+            if (string.IsNullOrEmpty(hold)) return input;
+            return hold + " + " + input;
+        }
+
+        public static string KeyName(int vk)
+        {
+            switch (vk)
+            {
+                case 0xAF: return T("key.volup");
+                case 0xAE: return T("key.voldown");
+                case 0xAD: return T("key.knob");
+                case 0x25: return "←";
+                case 0x26: return "↑";
+                case 0x27: return "→";
+                case 0x28: return "↓";
+                case 0x20: return T("key.space");
+                case 0x0D: return T("key.enter");
+                case 0x09: return T("key.tab");
+                case 0x2E: return T("key.del");
+                case 0x2D: return T("key.ins");
+                case 0x24: return T("key.home");
+                case 0x23: return T("key.end");
+                case 0x21: return T("key.pgup");
+                case 0x22: return T("key.pgdn");
+                case 0x08: return T("key.back");
+                case 0x1B: return T("key.esc");
+                case 0xB3: return T("key.mplay");
+                case 0xB0: return T("key.mnext");
+                case 0xB1: return T("key.mprev");
+                case 0xB2: return T("key.mstop");
+            }
+
+            if (vk >= 0x30 && vk <= 0x39) return ((char)vk).ToString();
+            if (vk >= 0x41 && vk <= 0x5A) return ((char)vk).ToString();
+            if (vk >= 0x60 && vk <= 0x69) return "Num " + (vk - 0x60).ToString();
+            if (vk >= 0x70 && vk <= 0x87) return "F" + (vk - 0x6F).ToString();
+
+            try
+            {
+                uint scan = Native.MapVirtualKey((uint)vk, 0);
+                if (scan != 0)
+                {
+                    StringBuilder sb = new StringBuilder(64);
+                    int len = Native.GetKeyNameText((int)(scan << 16), sb, sb.Capacity);
+                    if (len > 0) return sb.ToString();
+                }
+            }
+            catch { }
+
+            return "Key 0x" + vk.ToString("X2");
+        }
+    }
+}

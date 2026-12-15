@@ -1,0 +1,141 @@
+$ErrorActionPreference = "Stop"
+
+$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if (-not (Test-Path $csc)) {
+    throw "Could not find .NET Framework C# compiler at $csc"
+}
+
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$stageDir = Join-Path $root "_stage"
+if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
+New-Item -ItemType Directory -Path $stageDir | Out-Null
+
+$icoPath = Join-Path $stageDir "app.ico"
+$stageExe = Join-Path $stageDir "SpotifyVolumeKnob.exe"
+$outExe = Join-Path $root "SpotifyVolumeKnob.exe"
+$zipPath = Join-Path $root "SpotifyVolumeKnob-Portable.zip"
+
+# Generate multi-resolution app.ico inside staging folder
+Add-Type -AssemblyName System.Drawing
+function New-AppIcon([string]$Path) {
+    $sizes = @(16, 32, 48, 256)
+    $pngStreams = @()
+
+    foreach ($sz in $sizes) {
+        $bmp = New-Object System.Drawing.Bitmap($sz, $sz)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.Clear([System.Drawing.Color]::Transparent)
+
+        $pad = [float]($sz * 0.04)
+        $diam = [float]($sz - 2 * $pad)
+        $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(29, 185, 84))
+        $g.FillEllipse($brush, $pad, $pad, $diam, $diam)
+        $brush.Dispose()
+
+        $penWidth = [Math]::Max(1.5, [float]($sz * 0.085))
+        $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(18, 18, 18), $penWidth)
+        $pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+        $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+
+        $g.DrawArc($pen, [float]($sz * 0.22), [float]($sz * 0.25), [float]($sz * 0.56), [float]($sz * 0.34), 225, 90)
+        $g.DrawArc($pen, [float]($sz * 0.28), [float]($sz * 0.41), [float]($sz * 0.44), [float]($sz * 0.28), 225, 90)
+        $g.DrawArc($pen, [float]($sz * 0.34), [float]($sz * 0.56), [float]($sz * 0.32), [float]($sz * 0.22), 225, 90)
+
+        $pen.Dispose()
+        $g.Dispose()
+
+        $ms = New-Object System.IO.MemoryStream
+        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Dispose()
+        $pngStreams += ,@($sz, $ms.ToArray())
+        $ms.Dispose()
+    }
+
+    $fs = [System.IO.File]::Create($Path)
+    $bw = New-Object System.IO.BinaryWriter($fs)
+    $bw.Write([UInt16]0)
+    $bw.Write([UInt16]1)
+    $bw.Write([UInt16]$pngStreams.Count)
+
+    $offset = 6 + (16 * $pngStreams.Count)
+    foreach ($entry in $pngStreams) {
+        $sz = $entry[0]
+        $bytes = $entry[1]
+        $bw.Write([Byte]($(if ($sz -ge 256) { 0 } else { $sz })))
+        $bw.Write([Byte]($(if ($sz -ge 256) { 0 } else { $sz })))
+        $bw.Write([Byte]0)
+        $bw.Write([Byte]0)
+        $bw.Write([UInt16]1)
+        $bw.Write([UInt16]32)
+        $bw.Write([UInt32]$bytes.Length)
+        $bw.Write([UInt32]$offset)
+        $offset += $bytes.Length
+    }
+
+    foreach ($entry in $pngStreams) {
+        $bw.Write($entry[1])
+    }
+
+    $bw.Close()
+    $fs.Close()
+}
+
+New-AppIcon -Path $icoPath
+
+$sources = @(
+    (Join-Path $root "src\AssemblyInfo.cs"),
+    (Join-Path $root "src\Native.cs"),
+    (Join-Path $root "src\Bindings.cs"),
+    (Join-Path $root "src\Lang.cs"),
+    (Join-Path $root "src\CoreAudio.cs"),
+    (Join-Path $root "src\MediaController.cs"),
+    (Join-Path $root "src\TrackMonitor.cs"),
+    (Join-Path $root "src\InputHooks.cs"),
+    (Join-Path $root "src\Gfx.cs"),
+    (Join-Path $root "src\VolumeOsdForm.cs"),
+    (Join-Path $root "src\SettingsForm.cs"),
+    (Join-Path $root "src\Settings.cs"),
+    (Join-Path $root "src\Program.cs")
+)
+
+& $csc `
+    /nologo `
+    /target:winexe `
+    /optimize+ `
+    /platform:anycpu `
+    /win32icon:$icoPath `
+    /out:$stageExe `
+    /r:System.dll `
+    /r:System.Drawing.dll `
+    /r:System.Windows.Forms.dll `
+    @sources
+
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item $stageDir -Recurse -Force
+    throw "Compilation failed with exit code $LASTEXITCODE"
+}
+
+# Remove temp icon before zipping so ZIP only contains SpotifyVolumeKnob.exe + LIESMICH.txt
+Remove-Item $icoPath -Force
+Copy-Item (Join-Path $root "LIESMICH.txt") (Join-Path $stageDir "LIESMICH.txt") -Force
+
+if (Test-Path $zipPath) {
+    Remove-Item $zipPath -Force
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+$copied = $outExe
+try {
+    Copy-Item $stageExe $outExe -Force -ErrorAction Stop
+} catch {
+    $copied = Join-Path $root "SpotifyVolumeKnob-new.exe"
+    Copy-Item $stageExe $copied -Force
+    Write-Host "Note: SpotifyVolumeKnob.exe is currently running, saved update as $copied"
+} finally {
+    if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
+}
+
+Write-Host "Built: $copied"
+Write-Host "ZIP:   $zipPath"

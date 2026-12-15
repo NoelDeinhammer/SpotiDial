@@ -1,0 +1,27 @@
+Spotify Volume Knob 2.0 (Portable – Liquid Glass)
+=================================================
+
+Steuere nur Spotify mit einem modernen Apple-Style Liquid-Glass-Overlay,
+ohne deine Windows-Systemlautstärke zu verändern.
+
+Standard-Kürzel (alle in den Einstellungen frei anpassbar!):
+- Strg + Lautstärkerad drehen    -> Spotify lauter / leiser
+- Strg + Lautstärkerad drücken   -> Play / Pause
+- Strg + Pfeil links / rechts    -> Vorheriger / Nächster Titel
+- Strg + 1 / 2 / 3 / 4           -> Lautstärke direkt auf 25% / 50% / 75% / 100%
+- Mausrad gedrückt + Links/Rechts -> Vorheriger / Nächster Titel
+- Mausrad gedrückt + Seitentaste  -> Play / Pause
+
+Einstellungen (Doppelklick oder Rechtsklick auf das Tray-Symbol):
+- Allgemein:   Halte-Taste, Schrittgröße, Mausrad, Autostart, Deutsch / English
+- Aussehen:    Aktueller Titel & Titelwechsel-Popup, Akzentfarbe (inkl. Farbregler),
+               Overlay-Größe, Auto-Hide-Dauer, Mini-Bildschirm & Drag-to-Reposition
+- Steuerung:   Eigene Tastatur- & Maus-Kombinationen direkt aufnehmen
+
+Portable-Modus:
+- Alle Einstellungen werden direkt neben der .exe in "settings.ini" gespeichert.
+- Läuft auf jedem Windows 10/11 PC ohne Installation.
+
+Hinweis zu Windows SmartScreen:
+Da die App nicht kostenpflichtig digital signiert ist, klicke beim ersten Start
+bei Bedarf einfach auf "Weitere Informationen" -> "Trotzdem ausführen".
