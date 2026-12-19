@@ -19,14 +19,52 @@ namespace SpotifyVolumeKnob
         private const int CLSCTX_ALL = 23;
         private static readonly Guid IID_IAudioSessionManager2 = new Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
 
+        // Short-lived cached Spotify audio session interfaces (avoids full COM + Process enumeration per tick!)
+        private static readonly object _cacheLock = new object();
+        private static List<ISimpleAudioVolume> _cachedVolumes;
+        private static int _cacheTick;
+        private const int CacheTtlMs = 2000;
+
+        public static void Shutdown()
+        {
+            lock (_cacheLock)
+            {
+                ClearCacheLocked();
+            }
+        }
+
+        private static void ClearCacheLocked()
+        {
+            if (_cachedVolumes != null)
+            {
+                for (int i = 0; i < _cachedVolumes.Count; i++)
+                {
+                    try { Marshal.ReleaseComObject(_cachedVolumes[i]); } catch { }
+                }
+                _cachedVolumes = null;
+            }
+        }
+
         public static SpotifyAudioState AdjustVolume(float delta)
         {
-            return ApplyToSpotifySessions(delegate(List<ISimpleAudioVolume> volumes)
+            SpotifyAudioState prev;
+            return AdjustVolume(delta, out prev);
+        }
+
+        public static SpotifyAudioState AdjustVolume(float delta, out SpotifyAudioState previous)
+        {
+            SpotifyAudioState prevState = new SpotifyAudioState();
+            SpotifyAudioState result = ApplyToSpotifySessions(delegate(List<ISimpleAudioVolume> volumes, out bool ok)
             {
+                ok = false;
                 float currentVol = 0.0f;
                 bool currentMute = false;
-                volumes[0].GetMasterVolume(out currentVol);
+                if (volumes[0].GetMasterVolume(out currentVol) != 0) return new SpotifyAudioState();
                 volumes[0].GetMute(out currentMute);
+
+                prevState.Found = true;
+                prevState.Volume = (float)Math.Round(currentVol, 2);
+                prevState.Muted = currentMute;
 
                 float newVol = currentVol + delta;
                 if (newVol < 0.0f) newVol = 0.0f;
@@ -42,39 +80,48 @@ namespace SpotifyVolumeKnob
                 }
 
                 Guid ctx = Guid.Empty;
+                int anyOk = 0;
                 for (int i = 0; i < volumes.Count; i++)
                 {
-                    volumes[i].SetMasterVolume(newVol, ref ctx);
+                    if (volumes[i].SetMasterVolume(newVol, ref ctx) == 0) anyOk++;
                     if (newMute != currentMute)
                     {
                         volumes[i].SetMute(newMute, ref ctx);
                     }
                 }
+                if (anyOk == 0) return new SpotifyAudioState();
 
+                ok = true;
                 SpotifyAudioState state = new SpotifyAudioState();
                 state.Found = true;
                 state.Volume = newVol;
                 state.Muted = newMute;
                 return state;
             });
+            previous = prevState;
+            return result;
         }
 
         public static SpotifyAudioState ToggleMute()
         {
-            return ApplyToSpotifySessions(delegate(List<ISimpleAudioVolume> volumes)
+            return ApplyToSpotifySessions(delegate(List<ISimpleAudioVolume> volumes, out bool ok)
             {
+                ok = false;
                 float currentVol = 0.0f;
                 bool currentMute = false;
-                volumes[0].GetMasterVolume(out currentVol);
+                if (volumes[0].GetMasterVolume(out currentVol) != 0) return new SpotifyAudioState();
                 volumes[0].GetMute(out currentMute);
 
                 bool newMute = !currentMute;
                 Guid ctx = Guid.Empty;
+                int anyOk = 0;
                 for (int i = 0; i < volumes.Count; i++)
                 {
-                    volumes[i].SetMute(newMute, ref ctx);
+                    if (volumes[i].SetMute(newMute, ref ctx) == 0) anyOk++;
                 }
+                if (anyOk == 0) return new SpotifyAudioState();
 
+                ok = true;
                 SpotifyAudioState state = new SpotifyAudioState();
                 state.Found = true;
                 state.Volume = (float)Math.Round(currentVol, 2);
@@ -85,13 +132,15 @@ namespace SpotifyVolumeKnob
 
         public static SpotifyAudioState GetState()
         {
-            return ApplyToSpotifySessions(delegate(List<ISimpleAudioVolume> volumes)
+            return ApplyToSpotifySessions(delegate(List<ISimpleAudioVolume> volumes, out bool ok)
             {
+                ok = false;
                 float currentVol = 0.0f;
                 bool currentMute = false;
-                volumes[0].GetMasterVolume(out currentVol);
+                if (volumes[0].GetMasterVolume(out currentVol) != 0) return new SpotifyAudioState();
                 volumes[0].GetMute(out currentMute);
 
+                ok = true;
                 SpotifyAudioState state = new SpotifyAudioState();
                 state.Found = true;
                 state.Volume = (float)Math.Round(currentVol, 2);
@@ -102,37 +151,102 @@ namespace SpotifyVolumeKnob
 
         public static SpotifyAudioState SetVolume(float level)
         {
+            SpotifyAudioState prev;
+            return SetVolume(level, out prev);
+        }
+
+        public static SpotifyAudioState SetVolume(float level, out SpotifyAudioState previous)
+        {
             if (level < 0.0f) level = 0.0f;
             if (level > 1.0f) level = 1.0f;
             level = (float)Math.Round(level, 2);
 
-            return ApplyToSpotifySessions(delegate(List<ISimpleAudioVolume> volumes)
+            SpotifyAudioState prevState = new SpotifyAudioState();
+            SpotifyAudioState result = ApplyToSpotifySessions(delegate(List<ISimpleAudioVolume> volumes, out bool ok)
             {
+                ok = false;
+                float curVol = 0.0f;
+                bool curMute = false;
+                if (volumes[0].GetMasterVolume(out curVol) == 0)
+                {
+                    volumes[0].GetMute(out curMute);
+                    prevState.Found = true;
+                    prevState.Volume = (float)Math.Round(curVol, 2);
+                    prevState.Muted = curMute;
+                }
+
                 Guid ctx = Guid.Empty;
+                int anyOk = 0;
                 for (int i = 0; i < volumes.Count; i++)
                 {
-                    volumes[i].SetMasterVolume(level, ref ctx);
+                    if (volumes[i].SetMasterVolume(level, ref ctx) == 0) anyOk++;
                     if (level > 0.0f)
                     {
                         volumes[i].SetMute(false, ref ctx);
                     }
                 }
+                if (anyOk == 0) return new SpotifyAudioState();
 
+                ok = true;
                 SpotifyAudioState state = new SpotifyAudioState();
                 state.Found = true;
                 state.Volume = level;
                 state.Muted = false;
                 return state;
             });
+            previous = prevState;
+            return result;
         }
 
-        private delegate SpotifyAudioState SessionAction(List<ISimpleAudioVolume> volumes);
+        private delegate SpotifyAudioState SessionAction(List<ISimpleAudioVolume> volumes, out bool ok);
 
         private static SpotifyAudioState ApplyToSpotifySessions(SessionAction action)
         {
-            SpotifyAudioState result = new SpotifyAudioState();
-            result.Found = false;
+            lock (_cacheLock)
+            {
+                int now = Environment.TickCount;
+                if (_cachedVolumes != null && _cachedVolumes.Count > 0 && unchecked(now - _cacheTick) < CacheTtlMs)
+                {
+                    try
+                    {
+                        bool ok;
+                        SpotifyAudioState fast = action(_cachedVolumes, out ok);
+                        if (ok) return fast;
+                    }
+                    catch { }
+                    ClearCacheLocked();
+                }
 
+                List<ISimpleAudioVolume> found = DiscoverSpotifyVolumes();
+                if (found.Count == 0)
+                {
+                    ClearCacheLocked();
+                    SpotifyAudioState miss = new SpotifyAudioState();
+                    miss.Found = false;
+                    return miss;
+                }
+
+                ClearCacheLocked();
+                _cachedVolumes = found;
+                _cacheTick = Environment.TickCount;
+
+                try
+                {
+                    bool ok;
+                    SpotifyAudioState res = action(_cachedVolumes, out ok);
+                    if (ok) return res;
+                }
+                catch { }
+
+                ClearCacheLocked();
+                SpotifyAudioState fail = new SpotifyAudioState();
+                fail.Found = false;
+                return fail;
+            }
+        }
+
+        private static List<ISimpleAudioVolume> DiscoverSpotifyVolumes()
+        {
             IMMDeviceEnumerator enumerator = null;
             IMMDeviceCollection devices = null;
             List<object> comObjectsToRelease = new List<object>();
@@ -144,7 +258,7 @@ namespace SpotifyVolumeKnob
                 int hr = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, out devices);
                 if (hr != 0 || devices == null)
                 {
-                    return result;
+                    return spotifyVolumes;
                 }
 
                 uint deviceCount = 0;
@@ -185,20 +299,18 @@ namespace SpotifyVolumeKnob
                             if (sessionEnum.GetSession(s, out ctrl) != 0 || ctrl == null)
                                 continue;
 
-                            comObjectsToRelease.Add(ctrl);
-
                             IAudioSessionControl2 ctrl2 = ctrl as IAudioSessionControl2;
-                            if (ctrl2 == null)
-                                continue;
-
-                            if (IsSpotifySession(ctrl2))
+                            if (ctrl2 != null && IsSpotifySession(ctrl2))
                             {
                                 ISimpleAudioVolume vol = ctrl as ISimpleAudioVolume;
                                 if (vol != null)
                                 {
+                                    // Keep alive in cache; released cleanly on ClearCacheLocked()
                                     spotifyVolumes.Add(vol);
+                                    continue;
                                 }
                             }
+                            comObjectsToRelease.Add(ctrl);
                         }
                     }
                     catch
@@ -206,15 +318,9 @@ namespace SpotifyVolumeKnob
                         // Skip any device that fails to enumerate
                     }
                 }
-
-                if (spotifyVolumes.Count > 0)
-                {
-                    result = action(spotifyVolumes);
-                }
             }
             catch
             {
-                // Return not found on unexpected COM failure
             }
             finally
             {
@@ -238,7 +344,7 @@ namespace SpotifyVolumeKnob
                 }
             }
 
-            return result;
+            return spotifyVolumes;
         }
 
         private static bool IsSpotifySession(IAudioSessionControl2 ctrl2)

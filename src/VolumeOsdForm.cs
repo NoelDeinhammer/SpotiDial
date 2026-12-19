@@ -27,6 +27,8 @@ namespace SpotifyVolumeKnob
         private const float DialSize = 148f;
         private const float DialGap = 10f;
         private const float DialPillH = 48f;
+        private const float ProgBarRowH = 22f;
+        private const float CtrlBtnRowH = 32f;
 
         private enum AnimState { Hidden, Showing, Visible, Hiding }
 
@@ -45,7 +47,18 @@ namespace SpotifyVolumeKnob
         private int _autoHideMs = 1600;
         private bool _showTrackInfo = true;
         private OverlayIconMode _iconMode = OverlayIconMode.AlbumCover;
+        private OverlayRevealMode _ctrlMode = OverlayRevealMode.Hover;
+        private OverlayRevealMode _progMode = OverlayRevealMode.Hover;
         private bool _useCoverColor = true;
+        private float _ctrlReveal;
+        private float _progReveal;
+        private TrackTimeline _timeline;
+        private double _lastTimelinePollMs = -10000;
+        private bool _timelinePollBusy;
+        private RectangleF _btnPrevRect;
+        private RectangleF _btnPlayRect;
+        private RectangleF _btnNextRect;
+        private int _hoveredCtrl = -1; // -1 none, 0 prev, 1 play/pause, 2 next
 
         // Album cover & extracted dominant color state
         private Bitmap _cover;
@@ -112,6 +125,7 @@ namespace SpotifyVolumeKnob
 
         public event Action<int, int> PositionCommitted;
         public event Action HiddenIdle;
+        public event Action<ActionKind> MediaActionClicked;
 
         public bool IsOverlayVisible { get { return _state != AnimState.Hidden; } }
 
@@ -214,17 +228,49 @@ namespace SpotifyVolumeKnob
             }
         }
 
+        private bool HasValidTimeline
+        {
+            get { return _showTrackInfo && !_moveMode && (_isPreviewTrack || (_timeline.HasTimeline && _timeline.DurationSec > 1.0)); }
+        }
+
+        private bool ShouldShowProgressTarget
+        {
+            get { return HasValidTimeline && (_progMode == OverlayRevealMode.Always || (_progMode == OverlayRevealMode.Hover && _hovered)); }
+        }
+
+        private bool ShouldShowControlsTarget
+        {
+            get { return !_moveMode && _found && (_ctrlMode == OverlayRevealMode.Always || (_ctrlMode == OverlayRevealMode.Hover && _hovered)); }
+        }
+
+        private float MaxExtraH
+        {
+            get
+            {
+                float h = 0f;
+                if (_progMode != OverlayRevealMode.Off) h += ProgBarRowH;
+                if (_ctrlMode != OverlayRevealMode.Off) h += CtrlBtnRowH;
+                return h;
+            }
+        }
+
+        private float ExtraProgH { get { return ProgBarRowH * _progReveal; } }
+        private float ExtraCtrlH { get { return CtrlBtnRowH * _ctrlReveal; } }
+        private float CurrentExtraH { get { return ExtraProgH + ExtraCtrlH; } }
+
         private float GetLayoutMaxHeight(OverlayIconMode mode)
         {
+            float baseH;
             switch (mode)
             {
-                case OverlayIconMode.SpotifyLogo: return 54f;
-                case OverlayIconMode.VolumeKnob: return DialSize + DialGap + DialPillH; // 206
-                case OverlayIconMode.Vinyl: return 244f;
-                case OverlayIconMode.Equalizer: return 106f;
-                case OverlayIconMode.Waveform: return 102f;
-                default: return 94f;
+                case OverlayIconMode.SpotifyLogo: baseH = 54f; break;
+                case OverlayIconMode.VolumeKnob: baseH = DialSize + DialGap + DialPillH; break;
+                case OverlayIconMode.Vinyl: baseH = 244f; break;
+                case OverlayIconMode.Equalizer: baseH = 106f; break;
+                case OverlayIconMode.Waveform: baseH = 102f; break;
+                default: baseH = 94f; break;
             }
+            return baseH + MaxExtraH;
         }
 
         private float TargetW { get { return GetLayoutWidth(_iconMode); } }
@@ -234,14 +280,19 @@ namespace SpotifyVolumeKnob
             get
             {
                 bool track = ShouldShowTrackRow;
+                float extra = (ShouldShowProgressTarget ? ProgBarRowH : 0f) + (ShouldShowControlsTarget ? CtrlBtnRowH : 0f);
                 switch (_iconMode)
                 {
-                    case OverlayIconMode.SpotifyLogo: return track ? 54f : 44f;
-                    case OverlayIconMode.VolumeKnob: return track ? (DialSize + DialGap + DialPillH) : DialSize;
-                    case OverlayIconMode.Vinyl: return track ? 244f : 192f;
-                    case OverlayIconMode.Equalizer: return track ? 106f : 78f;
-                    case OverlayIconMode.Waveform: return track ? 102f : 74f;
-                    default: return track ? 94f : 74f;
+                    case OverlayIconMode.SpotifyLogo: return (track ? 54f : 44f) + extra;
+                    case OverlayIconMode.VolumeKnob:
+                        {
+                            float pill = (track ? DialPillH : 0f) + extra;
+                            return DialSize + (pill > 0.5f ? (DialGap + pill) : 0f);
+                        }
+                    case OverlayIconMode.Vinyl: return (track ? 244f : 192f) + extra;
+                    case OverlayIconMode.Equalizer: return (track ? 106f : 78f) + extra;
+                    case OverlayIconMode.Waveform: return (track ? 102f : 74f) + extra;
+                    default: return (track ? 94f : 74f) + extra;
                 }
             }
         }
@@ -272,7 +323,12 @@ namespace SpotifyVolumeKnob
 
         public void ApplyAppearance(Color accent, int scalePercent, int autoHideMs, bool showTrackInfo, OverlayIconMode iconMode, bool useCoverColor)
         {
-            bool layoutChanged = (iconMode != _iconMode);
+            ApplyAppearance(accent, scalePercent, autoHideMs, showTrackInfo, iconMode, useCoverColor, _ctrlMode, _progMode);
+        }
+
+        public void ApplyAppearance(Color accent, int scalePercent, int autoHideMs, bool showTrackInfo, OverlayIconMode iconMode, bool useCoverColor, OverlayRevealMode controlsMode, OverlayRevealMode progressMode)
+        {
+            bool layoutChanged = (iconMode != _iconMode || controlsMode != _ctrlMode || progressMode != _progMode);
 
             _accent = accent;
             _userScale = Math.Max(0.7f, Math.Min(1.6f, scalePercent / 100f));
@@ -281,11 +337,15 @@ namespace SpotifyVolumeKnob
             _showTrackInfo = showTrackInfo;
             _iconMode = iconMode;
             _useCoverColor = useCoverColor;
+            _ctrlMode = controlsMode;
+            _progMode = progressMode;
 
             RebuildFonts();
 
             if (layoutChanged)
             {
+                _ctrlReveal = ShouldShowControlsTarget ? 1f : 0f;
+                _progReveal = ShouldShowProgressTarget ? 1f : 0f;
                 _currentW = TargetW;
                 _currentH = TargetH;
             }
@@ -295,6 +355,7 @@ namespace SpotifyVolumeKnob
             if (_state != AnimState.Hidden)
             {
                 if (layoutChanged) _backdrop.CaptureSingleExcluding(Handle, CurrentCardScreenRect());
+                if (_progMode != OverlayRevealMode.Off) RequestTimelinePoll(true);
                 RenderLayered();
             }
         }
@@ -405,7 +466,7 @@ namespace SpotifyVolumeKnob
 
         private RectangleF CurrentBoundsLogical()
         {
-            float yOff = (LogicalMaxH - _currentH) * 0.5f;
+            float yOff = LogicalMaxH - _currentH; // keep bottom edge grounded when expanding on hover
             float xOff = (LogicalBoxW - _currentW) * 0.5f;
             return new RectangleF(Margin + xOff, Margin + yOff, _currentW, _currentH);
         }
@@ -416,7 +477,7 @@ namespace SpotifyVolumeKnob
             int w = (int)Math.Round(_currentW * _scale);
             int h = (int)Math.Round(_currentH * _scale);
             int xShift = (int)Math.Round((LogicalBoxW - _currentW) * 0.5f * _scale);
-            int yShift = (int)Math.Round((LogicalMaxH - _currentH) * 0.5f * _scale);
+            int yShift = (int)Math.Round((LogicalMaxH - _currentH) * _scale);
             return new Rectangle(_cardX + xShift, _cardY + yShift + slidePx, w, h);
         }
 
@@ -445,9 +506,10 @@ namespace SpotifyVolumeKnob
                 float dx = p.X - (dial.X + DialSize * 0.5f);
                 float dy = p.Y - (dial.Y + DialSize * 0.5f);
                 if (dx * dx + dy * dy <= (DialSize * 0.5f) * (DialSize * 0.5f)) return true;
-                if (ShouldShowTrackRow)
+                if (ShouldShowTrackRow || CurrentExtraH > 1f)
                 {
-                    return new RectangleF(b.X, dial.Bottom + DialGap, b.Width, DialPillH).Contains(p);
+                    float pillH = (ShouldShowTrackRow ? DialPillH : 0f) + CurrentExtraH;
+                    return new RectangleF(b.X, dial.Bottom + DialGap, b.Width, pillH).Contains(p);
                 }
                 return false;
             }
@@ -479,7 +541,12 @@ namespace SpotifyVolumeKnob
 
             _track = info;
             _isPreviewTrack = false;
-            if (changed) _marqueeStartMs = _clock.Elapsed.TotalMilliseconds;
+            if (changed)
+            {
+                _marqueeStartMs = _clock.Elapsed.TotalMilliseconds;
+                _timeline = new TrackTimeline();
+                if (_progMode != OverlayRevealMode.Off) RequestTimelinePoll(true);
+            }
 
             if (popOverlay && _showTrackInfo && info.HasTrack)
             {
@@ -555,9 +622,12 @@ namespace SpotifyVolumeKnob
                 _muteBlend = st.Muted ? 1f : 0f;
                 _iconT = 1f;
                 _accentShown = EffectiveAccent;
+                _ctrlReveal = ShouldShowControlsTarget ? 1f : 0f;
+                _progReveal = ShouldShowProgressTarget ? 1f : 0f;
                 _currentW = TargetW;
                 _currentH = TargetH;
                 _marqueeStartMs = _clock.Elapsed.TotalMilliseconds;
+                if (_progMode != OverlayRevealMode.Off) RequestTimelinePoll(true);
                 bool playing = (_isPreviewTrack || _track.IsPlaying) && !_muted && _displayVolume > 0.01f;
                 _armPos = playing ? 1f : 0f;
                 _vinylSpeed = playing ? 58f : 0f;
@@ -623,9 +693,13 @@ namespace SpotifyVolumeKnob
             {
                 _lastTickMs = now;
                 _pacer.Start();
+                RenderLayered();
             }
-
-            RenderLayered();
+            else if (now - _lastTickMs >= 8.3)
+            {
+                // Advance animation even under a flood of rapid volume ticks (prevents freeze!)
+                OnTick();
+            }
         }
 
         #endregion
@@ -643,10 +717,17 @@ namespace SpotifyVolumeKnob
             _displayVolume = Gfx.Approach(_displayVolume, _targetVolume, dt, 20f);
             _muteBlend = Gfx.Approach(_muteBlend, _muted ? 1f : 0f, dt, 14f);
             _hoverGlow = Gfx.Approach(_hoverGlow, (_hovered || _moveMode) ? 1f : 0f, dt, 14f);
+            _ctrlReveal = Gfx.Approach(_ctrlReveal, ShouldShowControlsTarget ? 1f : 0f, dt, 16f);
+            _progReveal = Gfx.Approach(_progReveal, ShouldShowProgressTarget ? 1f : 0f, dt, 16f);
             _iconT = Gfx.Approach(_iconT, 1f, dt, 18f);
             _accentShown = Gfx.Lerp(_accentShown, EffectiveAccent, 1f - (float)Math.Exp(-dt * 11f));
             _currentW = Gfx.Approach(_currentW, TargetW, dt, 16f);
             _currentH = Gfx.Approach(_currentH, TargetH, dt, 16f);
+
+            if (_progMode != OverlayRevealMode.Off && !_isPreviewTrack && _track.HasTrack && now - _lastTimelinePollMs >= 1500.0)
+            {
+                RequestTimelinePoll(false);
+            }
 
             if (_trackTransT < 1f) _trackTransT = Math.Min(1f, _trackTransT + dt * 3.6f);
 
@@ -745,9 +826,19 @@ namespace SpotifyVolumeKnob
             {
                 _hovered = false;
                 _doneHovered = false;
+                _hoveredCtrl = -1;
                 _lastActivityMs = _clock.Elapsed.TotalMilliseconds;
                 Cursor = Cursors.Default;
             }
+        }
+
+        private int HitTestPlaybackButton(PointF p)
+        {
+            if (_moveMode || _ctrlReveal < 0.35f) return -1;
+            if (!_btnPrevRect.IsEmpty && _btnPrevRect.Contains(p)) return 0;
+            if (!_btnPlayRect.IsEmpty && _btnPlayRect.Contains(p)) return 1;
+            if (!_btnNextRect.IsEmpty && _btnNextRect.Contains(p)) return 2;
+            return -1;
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -758,6 +849,18 @@ namespace SpotifyVolumeKnob
             if (e.Button == MouseButtons.Right && _moveMode) { ExitMoveMode(); return; }
             if (e.Button != MouseButtons.Left) return;
             if (_moveMode && GetDoneButtonRect().Contains(p)) { ExitMoveMode(); return; }
+
+            int ctrlHit = HitTestPlaybackButton(p);
+            if (ctrlHit >= 0)
+            {
+                _lastActivityMs = _clock.Elapsed.TotalMilliseconds;
+                ActionKind act = ctrlHit == 0 ? ActionKind.PrevTrack : (ctrlHit == 1 ? ActionKind.PlayPause : ActionKind.NextTrack);
+                Action<ActionKind> handler = MediaActionClicked;
+                if (handler != null) handler(act);
+                RequestTimelinePoll(true);
+                RenderLayered();
+                return;
+            }
 
             if (HitTestInteractive(p))
             {
@@ -789,15 +892,25 @@ namespace SpotifyVolumeKnob
                 return;
             }
 
+            PointF pt = ToLogical(e.Location);
             if (_moveMode)
             {
-                bool over = GetDoneButtonRect().Contains(ToLogical(e.Location));
+                bool over = GetDoneButtonRect().Contains(pt);
                 if (over != _doneHovered)
                 {
                     _doneHovered = over;
                     Cursor = over ? Cursors.Hand : Cursors.SizeAll;
                     RenderLayered();
                 }
+                return;
+            }
+
+            int newCtrl = HitTestPlaybackButton(pt);
+            if (newCtrl != _hoveredCtrl)
+            {
+                _hoveredCtrl = newCtrl;
+                Cursor = (newCtrl >= 0) ? Cursors.Hand : Cursors.SizeAll;
+                RenderLayered();
             }
         }
 
@@ -856,9 +969,12 @@ namespace SpotifyVolumeKnob
                     g.TranslateTransform(-cx, -cy);
                 }
 
-                double now = _clock.Elapsed.TotalMilliseconds;
-                Color mutedCol = Color.FromArgb(255, 228, 92, 92);
-                Color accent = _found ? Gfx.Lerp(_accentShown, mutedCol, _muteBlend) : Color.FromArgb(255, 148, 154, 166);
+            double now = _clock.Elapsed.TotalMilliseconds;
+            Color mutedCol = Color.FromArgb(255, 228, 92, 92);
+            Color accent = _found ? Gfx.Lerp(_accentShown, mutedCol, _muteBlend) : Color.FromArgb(255, 148, 154, 166);
+            _btnPrevRect = RectangleF.Empty;
+            _btnPlayRect = RectangleF.Empty;
+            _btnNextRect = RectangleF.Empty;
 
                 switch (_iconMode)
                 {
@@ -940,40 +1056,43 @@ namespace SpotifyVolumeKnob
         private void DrawAlbumCardLayout(Graphics g, RectangleF card, Color accent, double now)
         {
             DrawGlassCard(g, card, card, 18f);
+            float extra = CurrentExtraH;
+            RectangleF top = new RectangleF(card.X, card.Y, card.Width, card.Height - extra);
 
             float badgeSize = ShouldShowTrackRow ? 54f : 46f;
-            RectangleF covR = new RectangleF(card.X + 14f, card.Y + (card.Height - badgeSize) * 0.5f, badgeSize, badgeSize);
+            RectangleF covR = new RectangleF(top.X + 14f, top.Y + (top.Height - badgeSize) * 0.5f, badgeSize, badgeSize);
             bool mediaFlash = (_icon != OsdIcon.Volume && now < _mediaOverlayUntilMs) || _muteBlend > 0.15f;
 
             if (_cover != null || _isPreviewTrack) DrawAlbumCoverBadge(g, covR, now, mediaFlash);
             else DrawSpotifyDot(g, covR, accent);
 
             float cx = covR.Right + 14f;
-            float right = card.Right - 18f;
+            float right = top.Right - 18f;
 
             if (!_found && !_moveMode && !ShouldShowTrackRow)
             {
-                Gfx.DrawCrispText(g, "Spotify", _fontTitle, Color.FromArgb(246, 248, 250), cx, card.Y + 17f, _scale);
-                Gfx.DrawCrispText(g, Lang.T("osd.nosession"), _fontHint, Color.FromArgb(164, 170, 182), cx, card.Y + 39f, _scale);
+                Gfx.DrawCrispText(g, "Spotify", _fontTitle, Color.FromArgb(246, 248, 250), cx, top.Y + 17f, _scale);
+                Gfx.DrawCrispText(g, Lang.T("osd.nosession"), _fontHint, Color.FromArgb(164, 170, 182), cx, top.Y + 39f, _scale);
                 return;
             }
 
-            float rightLimit = DrawTopRightValueOrDone(g, card, 18f, card.Y + 14f, accent);
+            float rightLimit = DrawTopRightValueOrDone(g, top, 18f, top.Y + 14f, accent);
 
             if (ShouldShowTrackRow)
             {
-                DrawTrackLines(g, cx, rightLimit, right, card.Y + 13f, card.Y + 35f, true, accent, now);
+                DrawTrackLines(g, cx, rightLimit, right, top.Y + 13f, top.Y + 35f, true, accent, now);
             }
             else
             {
                 string leftTitle = _moveMode ? Lang.T("osd.dragplace")
                                  : ((_hovered && _actionText == null) ? Lang.T("osd.dragmove") : "Spotify");
                 Font leftFont = (_moveMode || (_hovered && _actionText == null)) ? _fontHint : _fontTitle;
-                float leftY = (_moveMode || (_hovered && _actionText == null)) ? (card.Y + 16f) : (card.Y + 14f);
+                float leftY = (_moveMode || (_hovered && _actionText == null)) ? (top.Y + 16f) : (top.Y + 14f);
                 DrawSingleTrimmed(g, leftTitle, leftFont, Color.FromArgb(246, 248, 250), cx, leftY, Math.Max(40f, rightLimit - cx));
             }
 
-            DrawHorizontalBar(g, new RectangleF(cx, card.Bottom - 20f, right - cx, 5f), accent);
+            DrawHorizontalBar(g, new RectangleF(cx, top.Bottom - 20f, right - cx, 5f), accent);
+            if (extra > 1f) DrawFooterRows(g, card, top.Bottom, 16f, accent);
         }
 
         #endregion
@@ -982,16 +1101,18 @@ namespace SpotifyVolumeKnob
 
         private void DrawCompactCapsuleLayout(Graphics g, RectangleF card, Color accent, double now)
         {
-            float rad = card.Height * 0.5f;
+            float extra = CurrentExtraH;
+            RectangleF top = new RectangleF(card.X, card.Y, card.Width, card.Height - extra);
+            float rad = extra > 2f ? Math.Min(22f, top.Height * 0.5f) : (card.Height * 0.5f);
             DrawGlassCard(g, card, card, rad);
 
             // Small circular Spotify badge left
-            float dotSize = card.Height - 16f;
-            RectangleF dot = new RectangleF(card.X + 8f, card.Y + 8f, dotSize, dotSize);
+            float dotSize = top.Height - 16f;
+            RectangleF dot = new RectangleF(top.X + 8f, top.Y + 8f, dotSize, dotSize);
             DrawSpotifyDot(g, dot, accent);
 
             float cx = dot.Right + 11f;
-            float rightLimit = DrawTopRightValueOrDone(g, card, 15f, card.Y + (card.Height - 18f) * 0.5f, accent);
+            float rightLimit = DrawTopRightValueOrDone(g, top, 15f, top.Y + (top.Height - 18f) * 0.5f, accent);
             float midW = Math.Max(40f, rightLimit - cx);
 
             if (ShouldShowTrackRow && !_moveMode)
@@ -999,17 +1120,18 @@ namespace SpotifyVolumeKnob
                 string curTitle = _isPreviewTrack ? "Midnight City" : (_track.Title ?? "Spotify");
                 double marqueeAgeSec = Math.Max(0.0, (now - _marqueeStartMs) / 1000.0);
                 DrawClippedMarquee(g, curTitle, _fontPillTitle, Color.FromArgb(246, 248, 250),
-                    new RectangleF(cx, card.Y + 8f, midW, 19f), 0f, marqueeAgeSec);
-                DrawHorizontalBar(g, new RectangleF(cx, card.Bottom - 14f, midW, 4f), accent);
+                    new RectangleF(cx, top.Y + 8f, midW, 19f), 0f, marqueeAgeSec);
+                DrawHorizontalBar(g, new RectangleF(cx, top.Bottom - 14f, midW, 4f), accent);
             }
             else if (_moveMode)
             {
-                DrawSingleTrimmed(g, Lang.T("osd.dragplace"), _fontHint, Color.FromArgb(220, 224, 232), cx, card.Y + (card.Height - 16f) * 0.5f, midW);
+                DrawSingleTrimmed(g, Lang.T("osd.dragplace"), _fontHint, Color.FromArgb(220, 224, 232), cx, top.Y + (top.Height - 16f) * 0.5f, midW);
             }
             else
             {
-                DrawHorizontalBar(g, new RectangleF(cx, card.Y + (card.Height - 5f) * 0.5f, midW, 5f), accent);
+                DrawHorizontalBar(g, new RectangleF(cx, top.Y + (top.Height - 5f) * 0.5f, midW, 5f), accent);
             }
+            if (extra > 1f) DrawFooterRows(g, card, top.Bottom, 14f, accent);
         }
 
         #endregion
@@ -1112,12 +1234,18 @@ namespace SpotifyVolumeKnob
                 }
             }
 
-            if (ShouldShowTrackRow)
+            float extra = CurrentExtraH;
+            if (ShouldShowTrackRow || extra > 1f)
             {
-                RectangleF pill = new RectangleF(bounds.X, bounds.Y + DialSize + DialGap, bounds.Width, DialPillH);
+                float basePillH = ShouldShowTrackRow ? DialPillH : 0f;
+                RectangleF pill = new RectangleF(bounds.X, bounds.Y + DialSize + DialGap, bounds.Width, basePillH + extra);
                 DrawGlassCard(g, pill, bounds, 16f);
-                DrawMiniEqualizer(g, pill.X + 16f, pill.Y + (pill.Height - 12f) * 0.5f, accent, 12f);
-                DrawTrackLines(g, pill.X + 36f, pill.Right - 16f, pill.Right - 16f, pill.Y + 6f, pill.Y + 24f, false, accent, now);
+                if (ShouldShowTrackRow)
+                {
+                    DrawMiniEqualizer(g, pill.X + 16f, pill.Y + (DialPillH - 12f) * 0.5f, accent, 12f);
+                    DrawTrackLines(g, pill.X + 36f, pill.Right - 16f, pill.Right - 16f, pill.Y + 6f, pill.Y + 24f, false, accent, now);
+                }
+                if (extra > 1f) DrawFooterRows(g, pill, pill.Y + basePillH, 14f, accent);
             }
         }
 
@@ -1270,6 +1398,9 @@ namespace SpotifyVolumeKnob
             }
             else
             {
+                float extra = CurrentExtraH;
+                if (extra > 1f) DrawFooterRows(g, card, card.Bottom - 28f - extra, 14f, accent);
+
                 string vt = _muted ? Lang.T("osd.muted") : ((int)Math.Round(_displayVolume * 100f)).ToString() + "%";
                 float vw = Gfx.MeasureCrispWidth(g, vt, _fontDialSub, _scale);
                 float barY = card.Bottom - 20f;
@@ -1309,13 +1440,16 @@ namespace SpotifyVolumeKnob
                     card.X + padX, isHint ? (card.Y + 16f) : (card.Y + 13f), Math.Max(40f, rightLimit - (card.X + padX)));
             }
 
+            float extra = CurrentExtraH;
+            RectangleF top = new RectangleF(card.X, card.Y, card.Width, card.Height - extra);
+
             // Full-width 24-bar audio spectrum — bars left of vol% are vividly colored, right are muted!
             const int Bars = 24;
-            float specTop = ShouldShowTrackRow ? (card.Y + 56f) : (card.Y + 40f);
-            float specBottom = card.Bottom - 14f;
+            float specTop = ShouldShowTrackRow ? (top.Y + 56f) : (top.Y + 40f);
+            float specBottom = top.Bottom - 14f;
             float maxH = Math.Max(18f, specBottom - specTop);
             float minH = 4f;
-            float specW = card.Width - padX * 2f;
+            float specW = top.Width - padX * 2f;
             float gap = 3.5f;
             float barW = (specW - gap * (Bars - 1)) / Bars;
             float vol = Gfx.Clamp01(_displayVolume);
@@ -1330,7 +1464,7 @@ namespace SpotifyVolumeKnob
                 double hVal = (0.28 + 0.72 * wave) * env;
                 float h = minH + (float)(hVal * (maxH - minH)) * (0.25f + 0.75f * _eqEnergy);
 
-                float bx = card.X + padX + i * (barW + gap);
+                float bx = top.X + padX + i * (barW + gap);
                 float by = specBottom - h;
                 Color bc = lit ? accent : Color.FromArgb(46, 255, 255, 255);
                 using (GraphicsPath bp = Gfx.RoundRect(new RectangleF(bx, by, barW, h), Math.Min(2.5f, barW * 0.5f)))
@@ -1339,6 +1473,7 @@ namespace SpotifyVolumeKnob
                     g.FillPath(sb, bp);
                 }
             }
+            if (extra > 1f) DrawFooterRows(g, card, top.Bottom, padX, accent);
         }
 
         #endregion
@@ -1365,10 +1500,13 @@ namespace SpotifyVolumeKnob
                     card.X + padX, isHint ? (card.Y + 16f) : (card.Y + 13f), Math.Max(40f, rightLimit - (card.X + padX)));
             }
 
-            float waveTop = ShouldShowTrackRow ? (card.Y + 56f) : (card.Y + 38f);
-            float waveBot = card.Bottom - 14f;
+            float extra = CurrentExtraH;
+            RectangleF top = new RectangleF(card.X, card.Y, card.Width, card.Height - extra);
+
+            float waveTop = ShouldShowTrackRow ? (top.Y + 56f) : (top.Y + 38f);
+            float waveBot = top.Bottom - 14f;
             float midY = (waveTop + waveBot) * 0.5f;
-            float waveW = card.Width - padX * 2f;
+            float waveW = top.Width - padX * 2f;
             float amp = (waveBot - waveTop) * 0.42f * (0.12f + 0.88f * _eqEnergy);
 
             const int Pts = 52;
@@ -1378,17 +1516,17 @@ namespace SpotifyVolumeKnob
             {
                 float t = i / (float)(Pts - 1);
                 float win = (float)Math.Sin(t * Math.PI);
-                float x = card.X + padX + t * waveW;
+                float x = top.X + padX + t * waveW;
                 w1[i] = new PointF(x, midY + (float)Math.Sin(t * Math.PI * 5.2 + _eqPhase * 1.15) * amp * win);
                 w2[i] = new PointF(x, midY + (float)Math.Sin(t * Math.PI * 3.8 - _eqPhase * 0.85 + 1.2) * amp * 0.55f * win);
             }
 
             float vol = Gfx.Clamp01(_displayVolume);
-            float splitX = card.X + padX + waveW * vol;
+            float splitX = top.X + padX + waveW * vol;
 
             // Unlit right half (calm translucent gray)
             GraphicsState rightSt = g.Save();
-            g.SetClip(new RectangleF(splitX, waveTop - 4f, card.Right - splitX, waveBot - waveTop + 8f));
+            g.SetClip(new RectangleF(splitX, waveTop - 4f, top.Right - splitX, waveBot - waveTop + 8f));
             using (Pen dim1 = new Pen(Color.FromArgb(52, 255, 255, 255), 1.8f))
             using (Pen dim2 = new Pen(Color.FromArgb(28, 255, 255, 255), 1.3f))
             {
@@ -1400,7 +1538,7 @@ namespace SpotifyVolumeKnob
 
             // Lit left half (crisp accent/cover color!)
             GraphicsState leftSt = g.Save();
-            g.SetClip(new RectangleF(card.X, waveTop - 4f, Math.Max(0f, splitX - card.X), waveBot - waveTop + 8f));
+            g.SetClip(new RectangleF(top.X, waveTop - 4f, Math.Max(0f, splitX - top.X), waveBot - waveTop + 8f));
             using (Pen lit1 = new Pen(accent, 2.2f))
             using (Pen lit2 = new Pen(Gfx.WithA(accent, 110), 1.5f))
             {
@@ -1416,6 +1554,182 @@ namespace SpotifyVolumeKnob
                 g.DrawLine(marker, splitX, waveTop + 2f, splitX, waveBot - 2f);
             }
             LiquidGlass.DrawThumb(g, new RectangleF(splitX - 4.5f, midY - 4.5f, 9f, 9f), 1f);
+            if (extra > 1f) DrawFooterRows(g, card, top.Bottom, padX, accent);
+        }
+
+        #endregion
+
+        #region Progress Bar & Playback Controls Footer
+
+        private void RequestTimelinePoll(bool force)
+        {
+            if (_timelinePollBusy || _isPreviewTrack) return;
+            double now = _clock.Elapsed.TotalMilliseconds;
+            if (!force && now - _lastTimelinePollMs < 1200.0) return;
+            _lastTimelinePollMs = now;
+            _timelinePollBusy = true;
+
+            MediaController.ReadTimelineAsync(delegate(TrackTimeline tl)
+            {
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            _timelinePollBusy = false;
+                            _timeline = tl;
+                        }));
+                    }
+                    else
+                    {
+                        _timelinePollBusy = false;
+                    }
+                }
+                catch
+                {
+                    _timelinePollBusy = false;
+                }
+            });
+        }
+
+        private void DrawFooterRows(Graphics g, RectangleF card, float startY, float padX, Color accent)
+        {
+            float alpha = Math.Max(_progReveal, _ctrlReveal);
+            if (alpha > 0.05f)
+            {
+                using (Pen div = new Pen(Color.FromArgb((int)(16 * alpha), 255, 255, 255), 1f))
+                {
+                    g.DrawLine(div, card.X + padX, startY, card.Right - padX, startY);
+                }
+            }
+
+            float y = startY;
+            if (_progReveal > 0.02f && HasValidTimeline)
+            {
+                DrawProgressStrip(g, card.X + padX, y + 3f, card.Width - padX * 2f, accent, _progReveal);
+                y += ExtraProgH;
+            }
+            if (_ctrlReveal > 0.02f)
+            {
+                DrawPlaybackControlsRow(g, card.X + card.Width * 0.5f, y + ExtraCtrlH * 0.5f, accent, _ctrlReveal);
+            }
+        }
+
+        private void DrawProgressStrip(Graphics g, float x, float y, float w, Color accent, float alpha)
+        {
+            double dur = _isPreviewTrack ? 243.0 : _timeline.DurationSec;
+            double pos = _isPreviewTrack ? 84.0 : _timeline.PositionSec;
+            if (!_isPreviewTrack && _track.IsPlaying && dur > 0.0)
+            {
+                pos += (DateTime.UtcNow - _timeline.LastUpdatedUtc).TotalSeconds;
+            }
+            pos = Math.Max(0.0, Math.Min(dur, pos));
+            float frac = dur > 0.1 ? Gfx.Clamp01((float)(pos / dur)) : 0f;
+
+            string leftT = FormatTime(pos);
+            string rightT = FormatTime(dur);
+            Color tc = Color.FromArgb((int)(178 * alpha), 192, 198, 210);
+            float lw = Gfx.MeasureCrispWidth(g, leftT, _fontDialSub, _scale);
+            float rw = Gfx.MeasureCrispWidth(g, rightT, _fontDialSub, _scale);
+
+            using (StringFormat lsf = new StringFormat(StringFormat.GenericTypographic))
+            using (StringFormat rsf = new StringFormat(StringFormat.GenericTypographic))
+            {
+                lsf.FormatFlags |= StringFormatFlags.NoWrap;
+                rsf.FormatFlags |= StringFormatFlags.NoWrap;
+                lsf.LineAlignment = StringAlignment.Center;
+                rsf.Alignment = StringAlignment.Far;
+                rsf.LineAlignment = StringAlignment.Center;
+                Gfx.DrawCrispText(g, leftT, _fontDialSub, tc, new RectangleF(x, y, lw + 10f, 15f), _scale, lsf);
+                Gfx.DrawCrispText(g, rightT, _fontDialSub, tc, new RectangleF(x + w - rw - 10f, y, rw + 10f, 15f), _scale, rsf);
+            }
+
+            float barX = x + lw + 10f;
+            float barW = Math.Max(18f, w - lw - rw - 20f);
+            RectangleF bar = new RectangleF(barX, y + 6f, barW, 3f);
+            using (GraphicsPath tp = Gfx.RoundRect(bar, 1.5f))
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb((int)(40 * alpha), 255, 255, 255)))
+            {
+                g.FillPath(tb, tp);
+            }
+            if (frac > 0.005f)
+            {
+                float fw = Math.Max(3f, bar.Width * frac);
+                using (GraphicsPath fp = Gfx.RoundRect(new RectangleF(bar.X, bar.Y, fw, bar.Height), 1.5f))
+                using (SolidBrush fb = new SolidBrush(Gfx.A(accent, alpha)))
+                {
+                    g.FillPath(fb, fp);
+                }
+            }
+        }
+
+        private void DrawPlaybackControlsRow(Graphics g, float centerX, float centerY, Color accent, float alpha)
+        {
+            float gap = 14f;
+            float sideSz = 23f;
+            float playSz = 26f;
+            _btnPlayRect = new RectangleF(centerX - playSz * 0.5f, centerY - playSz * 0.5f, playSz, playSz);
+            _btnPrevRect = new RectangleF(_btnPlayRect.X - gap - sideSz, centerY - sideSz * 0.5f, sideSz, sideSz);
+            _btnNextRect = new RectangleF(_btnPlayRect.Right + gap, centerY - sideSz * 0.5f, sideSz, sideSz);
+
+            bool playing = _isPreviewTrack || _track.IsPlaying;
+
+            // Prev button
+            DrawCtrlButton(g, _btnPrevRect, _hoveredCtrl == 0, false, accent, alpha, 0, playing);
+            // Play/Pause button (slightly larger subtle tinted circle)
+            DrawCtrlButton(g, _btnPlayRect, _hoveredCtrl == 1, true, accent, alpha, 1, playing);
+            // Next button
+            DrawCtrlButton(g, _btnNextRect, _hoveredCtrl == 2, false, accent, alpha, 2, playing);
+        }
+
+        private static void DrawCtrlButton(Graphics g, RectangleF r, bool hovered, bool primary, Color accent, float alpha, int which, bool playing)
+        {
+            Color bg = primary
+                ? Color.FromArgb((int)((hovered ? 235 : 195) * alpha), accent.R, accent.G, accent.B)
+                : Color.FromArgb((int)((hovered ? 48 : 20) * alpha), 255, 255, 255);
+            Color fg = primary ? Gfx.A(Gfx.ContrastText(accent), alpha) : Color.FromArgb((int)((hovered ? 250 : 220) * alpha), 240, 244, 248);
+
+            using (SolidBrush br = new SolidBrush(bg)) g.FillEllipse(br, r);
+            if (!primary && hovered)
+            {
+                using (Pen rim = new Pen(Color.FromArgb((int)(56 * alpha), 255, 255, 255), 1f)) g.DrawEllipse(rim, r);
+            }
+
+            float cx = r.X + r.Width * 0.5f;
+            float cy = r.Y + r.Height * 0.5f;
+            using (SolidBrush ib = new SolidBrush(fg))
+            {
+                if (which == 0) // Prev
+                {
+                    g.FillRectangle(ib, cx - 4.8f, cy - 4.5f, 1.8f, 9f);
+                    FillTriangle(g, ib, cx - 2.4f, cy - 4.5f, 6.8f, 9f, true);
+                }
+                else if (which == 2) // Next
+                {
+                    FillTriangle(g, ib, cx - 4.4f, cy - 4.5f, 6.8f, 9f, false);
+                    g.FillRectangle(ib, cx + 3.0f, cy - 4.5f, 1.8f, 9f);
+                }
+                else if (playing) // Pause bars
+                {
+                    g.FillRectangle(ib, cx - 4.0f, cy - 4.8f, 2.8f, 9.6f);
+                    g.FillRectangle(ib, cx + 1.2f, cy - 4.8f, 2.8f, 9.6f);
+                }
+                else // Play triangle
+                {
+                    FillTriangle(g, ib, cx - 3.2f, cy - 5.2f, 8.2f, 10.4f, false);
+                }
+            }
+        }
+
+        private static string FormatTime(double totalSec)
+        {
+            int s = Math.Max(0, (int)Math.Floor(totalSec));
+            int h = s / 3600;
+            int m = (s % 3600) / 60;
+            int sec = s % 60;
+            if (h > 0) return string.Format("{0}:{1:D2}:{2:D2}", h, m, sec);
+            return string.Format("{0}:{1:D2}", m, sec);
         }
 
         #endregion

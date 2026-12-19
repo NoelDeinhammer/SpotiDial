@@ -8,6 +8,8 @@ _stage/
 
 # Local user configuration
 settings.ini
+settings.ini.bak
+settings.ini.tmp
 
 # OS / Editor files
 .DS_Store

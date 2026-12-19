@@ -29,6 +29,13 @@ namespace SpotifyVolumeKnob
         Waveform
     }
 
+    public enum OverlayRevealMode
+    {
+        Off,
+        Hover,
+        Always
+    }
+
     public sealed class AppSettings
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -39,10 +46,14 @@ namespace SpotifyVolumeKnob
         public int StepPercent { get; set; }
         public bool MouseWheelEnabled { get; set; }
         public bool PauseAtZero { get; set; }
+        public bool CustomPresetsEnabled { get; set; }
+        public int[] PresetPercents { get; set; }
         public bool ShowOsd { get; set; }
         public bool ShowTrackInfo { get; set; }
         public bool ShowOnTrackChange { get; set; }
         public OverlayIconMode IconMode { get; set; }
+        public OverlayRevealMode PlaybackControlsMode { get; set; }
+        public OverlayRevealMode SongProgressMode { get; set; }
         public bool UseCoverColor { get; set; }
         public Color Accent { get; set; }
         public int OsdScalePercent { get; set; }
@@ -62,10 +73,14 @@ namespace SpotifyVolumeKnob
             StepPercent = 5;
             MouseWheelEnabled = false;
             PauseAtZero = false;
+            CustomPresetsEnabled = false;
+            PresetPercents = new int[] { 25, 50, 75, 100 };
             ShowOsd = true;
             ShowTrackInfo = true;
             ShowOnTrackChange = true;
             IconMode = OverlayIconMode.AlbumCover;
+            PlaybackControlsMode = OverlayRevealMode.Hover;
+            SongProgressMode = OverlayRevealMode.Hover;
             UseCoverColor = true;
             Accent = DefaultAccent;
             OsdScalePercent = 100;
@@ -78,6 +93,52 @@ namespace SpotifyVolumeKnob
             FlyoutX = 0;
             FlyoutY = 0;
             Bindings = SpotifyVolumeKnob.Bindings.CreateDefaults();
+        }
+
+        public int GetPresetPercent(ActionKind action)
+        {
+            int idx = PresetIndex(action);
+            if (idx < 0) return 25;
+            if (!CustomPresetsEnabled || PresetPercents == null || PresetPercents.Length < 4)
+            {
+                return (idx + 1) * 25;
+            }
+            return Gfx.Clamp(PresetPercents[idx], 0, 100);
+        }
+
+        public void SetPresetPercent(int index, int value)
+        {
+            if (PresetPercents == null || PresetPercents.Length < 4)
+            {
+                PresetPercents = new int[] { 25, 50, 75, 100 };
+            }
+            if (index >= 0 && index < 4)
+            {
+                PresetPercents[index] = Gfx.Clamp(value, 0, 100);
+            }
+        }
+
+        public static int PresetIndex(ActionKind action)
+        {
+            switch (action)
+            {
+                case ActionKind.Preset25: return 0;
+                case ActionKind.Preset50: return 1;
+                case ActionKind.Preset75: return 2;
+                case ActionKind.Preset100: return 3;
+                default: return -1;
+            }
+        }
+
+        public static ActionKind PresetActionAt(int index)
+        {
+            switch (index)
+            {
+                case 0: return ActionKind.Preset25;
+                case 1: return ActionKind.Preset50;
+                case 2: return ActionKind.Preset75;
+                default: return ActionKind.Preset100;
+            }
         }
 
         private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
@@ -235,7 +296,7 @@ namespace SpotifyVolumeKnob
                                 break;
                             }
                         case "steppercent":
-                            if (int.TryParse(val, out iv) && iv >= 1 && iv <= 25) s.StepPercent = iv;
+                            if (int.TryParse(val, out iv) && iv >= 1 && iv <= 50) s.StepPercent = iv;
                             break;
                         case "mousewheelenabled":
                             if (bool.TryParse(val, out bv)) s.MouseWheelEnabled = bv;
@@ -243,6 +304,19 @@ namespace SpotifyVolumeKnob
                         case "pauseatzero":
                             if (bool.TryParse(val, out bv)) s.PauseAtZero = bv;
                             break;
+                        case "custompresetsenabled":
+                            if (bool.TryParse(val, out bv)) s.CustomPresetsEnabled = bv;
+                            break;
+                        case "presetvalues":
+                            {
+                                string[] parts = val.Split(',');
+                                for (int p = 0; p < 4 && p < parts.Length; p++)
+                                {
+                                    int pv;
+                                    if (int.TryParse(parts[p].Trim(), out pv)) s.SetPresetPercent(p, pv);
+                                }
+                                break;
+                            }
                         case "showosd":
                             if (bool.TryParse(val, out bv)) s.ShowOsd = bv;
                             break;
@@ -256,6 +330,18 @@ namespace SpotifyVolumeKnob
                             {
                                 OverlayIconMode im;
                                 if (Enum.TryParse<OverlayIconMode>(val, true, out im)) s.IconMode = im;
+                                break;
+                            }
+                        case "playbackcontrolsmode":
+                            {
+                                OverlayRevealMode rm;
+                                if (Enum.TryParse<OverlayRevealMode>(val, true, out rm)) s.PlaybackControlsMode = rm;
+                                break;
+                            }
+                        case "songprogressmode":
+                            {
+                                OverlayRevealMode rm;
+                                if (Enum.TryParse<OverlayRevealMode>(val, true, out rm)) s.SongProgressMode = rm;
                                 break;
                             }
                         case "usecovercolor":
@@ -337,10 +423,15 @@ namespace SpotifyVolumeKnob
             sb.AppendLine("StepPercent=" + StepPercent.ToString());
             sb.AppendLine("MouseWheelEnabled=" + MouseWheelEnabled.ToString());
             sb.AppendLine("PauseAtZero=" + PauseAtZero.ToString());
+            sb.AppendLine("CustomPresetsEnabled=" + CustomPresetsEnabled.ToString());
+            int[] pv = (PresetPercents != null && PresetPercents.Length >= 4) ? PresetPercents : new int[] { 25, 50, 75, 100 };
+            sb.AppendLine("PresetValues=" + pv[0] + "," + pv[1] + "," + pv[2] + "," + pv[3]);
             sb.AppendLine("ShowOsd=" + ShowOsd.ToString());
             sb.AppendLine("ShowTrackInfo=" + ShowTrackInfo.ToString());
             sb.AppendLine("ShowOnTrackChange=" + ShowOnTrackChange.ToString());
             sb.AppendLine("IconMode=" + IconMode.ToString());
+            sb.AppendLine("PlaybackControlsMode=" + PlaybackControlsMode.ToString());
+            sb.AppendLine("SongProgressMode=" + SongProgressMode.ToString());
             sb.AppendLine("UseCoverColor=" + UseCoverColor.ToString());
             sb.AppendLine("Accent=" + (Accent.ToArgb() & 0xFFFFFF).ToString("X6"));
             sb.AppendLine("OsdScale=" + OsdScalePercent.ToString());

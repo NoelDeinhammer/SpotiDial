@@ -94,6 +94,7 @@ namespace SpotifyVolumeKnob
         private readonly NotifyIcon _trayIcon;
         private readonly DarkMenuRenderer _menuRenderer;
         private Icon _customIcon;
+        private Color _lastTrayAccent = Color.Empty;
         private SettingsForm _settingsForm;
         private System.Windows.Forms.Timer _startupTrimTimer;
 
@@ -120,10 +121,11 @@ namespace SpotifyVolumeKnob
 
             _sharedBackdrop = new BackdropCapture(1.32f);
             _osd = new VolumeOsdForm(_dpi, _sharedBackdrop);
-            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor);
+            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode);
             _osd.LoadSavedPosition(_settings.HasCustomPosition, _settings.CardX, _settings.CardY);
             _osd.PositionCommitted += OnOverlayPositionCommitted;
             _osd.HiddenIdle += OnWindowHiddenIdle;
+            _osd.MediaActionClicked += OnOverlayMediaClicked;
 
             _albumArt = new AlbumArtProvider(_uiInvoker);
             _albumArt.ArtLoaded += OnAlbumArtLoaded;
@@ -216,6 +218,14 @@ namespace SpotifyVolumeKnob
             }
         }
 
+        private void OnOverlayMediaClicked(ActionKind action)
+        {
+            if (action == ActionKind.NextTrack) _trackMonitor.HintDirection(1);
+            else if (action == ActionKind.PrevTrack) _trackMonitor.HintDirection(-1);
+            MediaController.Send(action);
+            _trackMonitor.TriggerQuickRefresh();
+        }
+
         private void OnOverlayPositionCommitted(int x, int y)
         {
             _settings.HasCustomPosition = true;
@@ -263,6 +273,7 @@ namespace SpotifyVolumeKnob
                 try { coverCopy = (Bitmap)res.Cover.Clone(); } catch { }
             }
             _osd.SetAlbumArt(res.Cover, res.HasColor, res.DominantColor);
+            UpdateTrayAccent();
             if (settingsVisible)
             {
                 _settingsForm.UpdateLiveTrack(_trackMonitor.Current, coverCopy);
@@ -286,8 +297,8 @@ namespace SpotifyVolumeKnob
             {
                 case ActionKind.VolumeUp:
                     {
-                        SpotifyAudioState prev = SpotifyAudioController.GetState();
-                        SpotifyAudioState st = SpotifyAudioController.AdjustVolume(_settings.StepPercent / 100f);
+                        SpotifyAudioState prev;
+                        SpotifyAudioState st = SpotifyAudioController.AdjustVolume(_settings.StepPercent / 100f, out prev);
                         if (_settings.ShowOsd) _osd.ShowVolume(st);
                         if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
                         if (ShouldResumeFromZero(_settings.PauseAtZero, prev, st))
@@ -301,8 +312,8 @@ namespace SpotifyVolumeKnob
                     }
                 case ActionKind.VolumeDown:
                     {
-                        SpotifyAudioState prev = SpotifyAudioController.GetState();
-                        SpotifyAudioState st = SpotifyAudioController.AdjustVolume(-_settings.StepPercent / 100f);
+                        SpotifyAudioState prev;
+                        SpotifyAudioState st = SpotifyAudioController.AdjustVolume(-_settings.StepPercent / 100f, out prev);
                         if (_settings.ShowOsd) _osd.ShowVolume(st);
                         if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
                         if (ShouldPauseAtZero(_settings.PauseAtZero, prev, st))
@@ -326,12 +337,19 @@ namespace SpotifyVolumeKnob
                 case ActionKind.Preset75:
                 case ActionKind.Preset100:
                     {
-                        SpotifyAudioState prev = SpotifyAudioController.GetState();
-                        float level = Bindings.PresetLevel(action);
-                        SpotifyAudioState st = SpotifyAudioController.SetVolume(level);
+                        SpotifyAudioState prev;
+                        float level = _settings.GetPresetPercent(action) / 100f;
+                        SpotifyAudioState st = SpotifyAudioController.SetVolume(level, out prev);
                         if (_settings.ShowOsd) _osd.ShowPreset(st);
                         if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
-                        if (ShouldResumeFromZero(_settings.PauseAtZero, prev, st))
+                        if (ShouldPauseAtZero(_settings.PauseAtZero, prev, st))
+                        {
+                            MediaController.PauseIfPlaying(_trackMonitor.Current.IsPlaying, delegate
+                            {
+                                try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                            });
+                        }
+                        else if (ShouldResumeFromZero(_settings.PauseAtZero, prev, st))
                         {
                             MediaController.ResumeIfPaused(!_trackMonitor.Current.IsPlaying, delegate
                             {
@@ -408,18 +426,31 @@ namespace SpotifyVolumeKnob
             _settingsForm.ShowAnimated();
         }
 
+        private Color EffectiveAccent()
+        {
+            return (_settings.UseCoverColor && _osd.HasCoverColor) ? _osd.CurrentCoverColor : _settings.Accent;
+        }
+
+        private void UpdateTrayAccent()
+        {
+            Color eff = EffectiveAccent();
+            _menuRenderer.Accent = eff;
+            if (_lastTrayAccent.ToArgb() == eff.ToArgb() && _customIcon != null) return;
+            _lastTrayAccent = eff;
+
+            Icon nextIcon = CreateTrayIcon(eff);
+            _trayIcon.Icon = nextIcon;
+            if (_customIcon != null) _customIcon.Dispose();
+            _customIcon = nextIcon;
+        }
+
         private void OnSettingsChanged()
         {
             Lang.Current = _settings.Language;
             _input.Configure(_settings.Bindings, _settings.MainHold, _settings.MouseWheelEnabled);
-            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor);
+            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode);
             _osd.RefreshLanguage();
-            _menuRenderer.Accent = _settings.Accent;
-
-            Icon nextIcon = CreateTrayIcon(_settings.Accent);
-            _trayIcon.Icon = nextIcon;
-            if (_customIcon != null) _customIcon.Dispose();
-            _customIcon = nextIcon;
+            UpdateTrayAccent();
 
             RefreshTrayUi();
         }
@@ -581,6 +612,7 @@ namespace SpotifyVolumeKnob
                 _albumArt.Dispose();
                 _trackMonitor.Dispose();
                 _input.Dispose();
+                SpotifyAudioController.Shutdown();
                 _trayIcon.Visible = false;
                 _trayIcon.Dispose();
                 _osd.Dispose();
