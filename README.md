@@ -9,6 +9,7 @@
 - **Taskbar-free tray flyout** with real-time translucent smoked glass that updates live while dragging.
 - **120 FPS animations** powered by a high-resolution Windows waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) with 0% CPU when idle.
 - **Stream & recording visible** — stays at `WDA_NONE` so Discord screen share, OBS Display Capture, and screenshots capture the overlay cleanly (only excludes itself transiently during backdrop captures).
+- **Auto-updates via GitHub Releases** — checks on startup and every hour against GitHub Releases (with `version.json` fallback), verifies PE header/version/SHA-256, and swaps the executable atomically via a one-click sidebar button or tray menu item.
 - **Low memory footprint** — transient DIB strip capture (no retained 27 MB LOH arrays) and automatic idle trimming (~1–2 MB active Working Set when idle).
 - **Portable & zero dependencies** — pure C# compiled with the built-in .NET Framework 4.x `csc.exe`. Bilingual (`Deutsch` / `English`).
 

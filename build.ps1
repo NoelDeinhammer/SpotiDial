@@ -92,6 +92,7 @@ $sources = @(
     (Join-Path $root "src\MediaController.cs"),
     (Join-Path $root "src\TrackMonitor.cs"),
     (Join-Path $root "src\AlbumArtProvider.cs"),
+    (Join-Path $root "src\Updater.cs"),
     (Join-Path $root "src\InputHooks.cs"),
     (Join-Path $root "src\Gfx.cs"),
     (Join-Path $root "src\VolumeOsdForm.cs"),
@@ -147,6 +148,22 @@ try {
     }
     # Clean up any leftover old exe variants so only ONE version exists in the folder
     Get-ChildItem -Path $root -Filter "SpotifyVolumeKnob-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+
+    # Keep version.json in sync with the built executable (used as auto-update manifest fallback)
+    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($outExe)
+    $verShort = "{0}.{1}.{2}" -f $vi.FileMajorPart, $vi.FileMinorPart, $vi.FileBuildPart
+    $sha256 = (Get-FileHash -Path $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $manifest = @"
+{
+  "version": "$verShort",
+  "tag": "v$verShort",
+  "asset": "SpotifyVolumeKnob.exe",
+  "url": "https://github.com/NoelDeinhammer/SpotiDial/releases/download/v$verShort/SpotifyVolumeKnob.exe",
+  "sha256": "$sha256"
+}
+"@
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $root "version.json"), $manifest.Trim() + "`n", $utf8NoBom)
 } finally {
     if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
 }
