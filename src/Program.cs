@@ -270,6 +270,11 @@ namespace SpotifyVolumeKnob
             }
         }
 
+        internal static bool ShouldPauseAtZero(bool enabled, SpotifyAudioState prev, SpotifyAudioState cur)
+        {
+            return enabled && cur.Found && cur.Volume <= 0.005f && (!prev.Found || prev.Volume > 0.005f);
+        }
+
         private void OnActionTriggered(ActionKind action)
         {
             switch (action)
@@ -283,9 +288,17 @@ namespace SpotifyVolumeKnob
                     }
                 case ActionKind.VolumeDown:
                     {
+                        SpotifyAudioState prev = SpotifyAudioController.GetState();
                         SpotifyAudioState st = SpotifyAudioController.AdjustVolume(-_settings.StepPercent / 100f);
                         if (_settings.ShowOsd) _osd.ShowVolume(st);
                         if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
+                        if (ShouldPauseAtZero(_settings.PauseAtZero, prev, st))
+                        {
+                            MediaController.PauseIfPlaying(_trackMonitor.Current.IsPlaying, delegate
+                            {
+                                try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                            });
+                        }
                         break;
                     }
                 case ActionKind.Mute:
