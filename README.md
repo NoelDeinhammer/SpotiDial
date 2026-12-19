@@ -1,6 +1,6 @@
 # SpotiDial
 
-> Previously **Spotify Volume Knob** — a lightweight, portable Windows system-tray utility that lets you hold a hotkey (default `Ctrl`) and turn your keyboard volume knob or scroll wheel to control **only Spotify's audio**, with 6 animated translucent glass overlay layouts running at 120 FPS.
+> Previously **Spotify Volume Knob** — a lightweight, portable Windows system-tray utility that lets you hold a hotkey (default `Ctrl`) and turn your keyboard volume knob or scroll wheel to control **only Spotify's audio**.
 
 ## Highlights
 - **Per-app Spotify volume control** via Core Audio (`ISimpleAudioVolume`) — never touches system volume or other apps.
