@@ -53,7 +53,7 @@ namespace SpotifyVolumeKnob
         {
             Add("app.title", "Spotify Volume Knob", "Spotify Volume Knob");
             Add("app.short", "Volume Knob", "Volume Knob");
-            Add("tag.version", "v2.9", "v2.9");
+            Add("tag.version", "v2.10", "v2.10");
             Add("tag.portable", "Portable", "Portable");
             Add("tab.general", "General", "Allgemein");
             Add("tab.appearance", "Appearance", "Aussehen");
@@ -195,6 +195,14 @@ namespace SpotifyVolumeKnob
 
             Add("lang.de", "Deutsch", "Deutsch");
             Add("lang.en", "English", "English");
+            Add("ctl.custompresets", "Custom presets", "Eigene Presets");
+            Add("ctl.custompresets.hint", "Standard: 25 / 50 / 75 / 100%", "Standard: 25 / 50 / 75 / 100 %");
+            Add("ctl.preset.custom", "Preset {0}", "Preset {0}");
+            Add("sec.osdcontrols", "PLAYBACK CONTROLS", "WIEDERGABE");
+            Add("sec.osdprogress", "PROGRESS & TIME", "FORTSCHRITT");
+            Add("reveal.off", "Off", "Aus");
+            Add("reveal.hover", "Hover", "Hover");
+            Add("reveal.always", "Always", "Immer");
 
             Add("upd.title", "Update v{0}", "Update v{0}");
             Add("upd.sub", "Download & install", "Laden & installieren");

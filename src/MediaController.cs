@@ -8,6 +8,14 @@ using Windows.Media.Control;
 
 namespace SpotifyVolumeKnob
 {
+    public struct TrackTimeline
+    {
+        public bool HasTimeline;
+        public double PositionSec;
+        public double DurationSec;
+        public DateTime LastUpdatedUtc;
+    }
+
     /// <summary>
     /// Sends Play/Pause, Next and Previous straight to the Spotify window (WM_APPCOMMAND),
     /// so other players (YouTube in a browser etc.) are not affected. Falls back to
@@ -72,6 +80,43 @@ namespace SpotifyVolumeKnob
         public static void ResumeIfPaused(bool fallbackIsPaused, Action onDone)
         {
             SetPlaybackState(true, fallbackIsPaused, onDone);
+        }
+
+        public static void ReadTimelineAsync(Action<TrackTimeline> onResult)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                TrackTimeline tl = new TrackTimeline();
+                try
+                {
+                    GlobalSystemMediaTransportControlsSessionManager mgr =
+                        AwaitWinRt(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
+                    if (mgr != null)
+                    {
+                        GlobalSystemMediaTransportControlsSession session = FindSpotifySmtcSession(mgr);
+                        if (session != null)
+                        {
+                            GlobalSystemMediaTransportControlsSessionTimelineProperties tp = session.GetTimelineProperties();
+                            if (tp != null)
+                            {
+                                double dur = (tp.EndTime - tp.StartTime).TotalSeconds;
+                                double pos = (tp.Position - tp.StartTime).TotalSeconds;
+                                if (dur > 1.0)
+                                {
+                                    tl.HasTimeline = true;
+                                    tl.DurationSec = dur;
+                                    tl.PositionSec = Math.Max(0.0, Math.Min(dur, pos));
+                                    DateTime updated = tp.LastUpdatedTime.UtcDateTime;
+                                    tl.LastUpdatedUtc = (updated > DateTime.UtcNow.AddMinutes(-10) && updated <= DateTime.UtcNow.AddSeconds(5))
+                                        ? updated : DateTime.UtcNow;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                if (onResult != null) onResult(tl);
+            });
         }
 
         private static void SetPlaybackState(bool wantPlay, bool fallbackAllowed, Action onDone)
