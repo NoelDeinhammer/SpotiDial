@@ -80,10 +80,34 @@ namespace SpotifyVolumeKnob
             Bindings = SpotifyVolumeKnob.Bindings.CreateDefaults();
         }
 
+        private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+
+        private static string GetExeDir()
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(Application.ExecutablePath);
+                if (!string.IsNullOrEmpty(dir)) return dir;
+            }
+            catch { }
+            return AppDomain.CurrentDomain.BaseDirectory;
+        }
+
+        private static string GetAppDataSettingsPath()
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(Path.Combine(appData, AppName), "settings.ini");
+        }
+
+        internal static string GetRestartSnapshotPath()
+        {
+            return Path.Combine(Path.GetTempPath(), "SpotiDial_restart_settings.ini");
+        }
+
         private static string GetSettingsPath()
         {
             // Portable mode: settings.ini lives right next to the executable
-            string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+            string exeDir = GetExeDir();
             string portablePath = Path.Combine(exeDir, "settings.ini");
 
             if (File.Exists(portablePath) || IsDirectoryWritable(exeDir))
@@ -91,8 +115,7 @@ namespace SpotifyVolumeKnob
                 return portablePath;
             }
 
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            return Path.Combine(Path.Combine(appData, AppName), "settings.ini");
+            return GetAppDataSettingsPath();
         }
 
         private static bool IsDirectoryWritable(string dirPath)
@@ -113,8 +136,69 @@ namespace SpotifyVolumeKnob
 
         public static AppSettings Load(float dpiScale)
         {
+            return LoadFromPath(dpiScale, null);
+        }
+
+        internal static AppSettings LoadWithRecovery(float dpiScale, bool justUpdated)
+        {
+            string snapshot = GetRestartSnapshotPath();
+            string primary = GetSettingsPath();
+            string chosen = primary;
+
+            if (!HasUsableSettingsFile(chosen))
+            {
+                string bak = primary + ".bak";
+                string appData = GetAppDataSettingsPath();
+
+                if (justUpdated && HasUsableSettingsFile(snapshot)) chosen = snapshot;
+                else if (HasUsableSettingsFile(bak)) chosen = bak;
+                else if (!string.Equals(primary, appData, StringComparison.OrdinalIgnoreCase) && HasUsableSettingsFile(appData)) chosen = appData;
+            }
+
+            AppSettings loaded = LoadFromPath(dpiScale, chosen);
+
+            // If we recovered from a fallback/snapshot, persist immediately to primary
+            if (!string.Equals(chosen, primary, StringComparison.OrdinalIgnoreCase) && HasUsableSettingsFile(chosen))
+            {
+                loaded.Save();
+            }
+
+            if (File.Exists(snapshot))
+            {
+                try { File.Delete(snapshot); } catch { }
+            }
+
+            return loaded;
+        }
+
+        internal static bool HasUsableSettingsFile(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+                FileInfo fi = new FileInfo(path);
+                return fi.Length >= 20;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public void SaveRestartSnapshot()
+        {
+            try
+            {
+                string snap = GetRestartSnapshotPath();
+                WriteAtomic(snap, BuildIniText(), false);
+            }
+            catch { }
+        }
+
+        private static AppSettings LoadFromPath(float dpiScale, string overridePath)
+        {
             AppSettings s = new AppSettings();
-            string path = GetSettingsPath();
+            string path = string.IsNullOrEmpty(overridePath) ? GetSettingsPath() : overridePath;
             if (!File.Exists(path))
             {
                 return s;
@@ -131,11 +215,11 @@ namespace SpotifyVolumeKnob
                 string[] lines = File.ReadAllLines(path, Encoding.UTF8);
                 for (int i = 0; i < lines.Length; i++)
                 {
-                    string line = lines[i].Trim();
+                    string line = lines[i].Trim().TrimStart('\uFEFF');
                     int eq = line.IndexOf('=');
                     if (eq <= 0) continue;
 
-                    string key = line.Substring(0, eq).Trim();
+                    string key = line.Substring(0, eq).Trim().TrimStart('\uFEFF');
                     string val = line.Substring(eq + 1).Trim();
                     int iv;
                     bool bv;
@@ -246,44 +330,74 @@ namespace SpotifyVolumeKnob
             return s;
         }
 
+        private string BuildIniText()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("MainHold=" + MainHold.ToString());
+            sb.AppendLine("StepPercent=" + StepPercent.ToString());
+            sb.AppendLine("MouseWheelEnabled=" + MouseWheelEnabled.ToString());
+            sb.AppendLine("PauseAtZero=" + PauseAtZero.ToString());
+            sb.AppendLine("ShowOsd=" + ShowOsd.ToString());
+            sb.AppendLine("ShowTrackInfo=" + ShowTrackInfo.ToString());
+            sb.AppendLine("ShowOnTrackChange=" + ShowOnTrackChange.ToString());
+            sb.AppendLine("IconMode=" + IconMode.ToString());
+            sb.AppendLine("UseCoverColor=" + UseCoverColor.ToString());
+            sb.AppendLine("Accent=" + (Accent.ToArgb() & 0xFFFFFF).ToString("X6"));
+            sb.AppendLine("OsdScale=" + OsdScalePercent.ToString());
+            sb.AppendLine("AutoHideMs=" + AutoHideMs.ToString());
+            sb.AppendLine("Language=" + Language);
+            sb.AppendLine("HasCustomPosition=" + HasCustomPosition.ToString());
+            sb.AppendLine("CardX=" + CardX.ToString());
+            sb.AppendLine("CardY=" + CardY.ToString());
+            sb.AppendLine("HasFlyoutPosition=" + HasFlyoutPosition.ToString());
+            sb.AppendLine("FlyoutX=" + FlyoutX.ToString());
+            sb.AppendLine("FlyoutY=" + FlyoutY.ToString());
+            sb.AppendLine("BindingsVersion=2");
+            for (int i = 0; i < Bindings.Count; i++)
+            {
+                sb.AppendLine("Binding=" + Bindings[i].Serialize());
+            }
+            return sb.ToString();
+        }
+
+        private static void WriteAtomic(string path, string content, bool keepBackup)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, content, Utf8NoBom);
+            if (File.Exists(path))
+            {
+                if (keepBackup)
+                {
+                    try { File.Copy(path, path + ".bak", true); } catch { }
+                }
+                File.Replace(tmp, path, null);
+            }
+            else
+            {
+                File.Move(tmp, path);
+            }
+        }
+
         public void Save()
         {
+            string text = BuildIniText();
             try
             {
                 string path = GetSettingsPath();
-                string dir = Path.GetDirectoryName(path);
-                if (!Directory.Exists(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
+                WriteAtomic(path, text, true);
 
-                StringBuilder sb = new StringBuilder();
-                sb.AppendLine("MainHold=" + MainHold.ToString());
-                sb.AppendLine("StepPercent=" + StepPercent.ToString());
-                sb.AppendLine("MouseWheelEnabled=" + MouseWheelEnabled.ToString());
-                sb.AppendLine("PauseAtZero=" + PauseAtZero.ToString());
-                sb.AppendLine("ShowOsd=" + ShowOsd.ToString());
-                sb.AppendLine("ShowTrackInfo=" + ShowTrackInfo.ToString());
-                sb.AppendLine("ShowOnTrackChange=" + ShowOnTrackChange.ToString());
-                sb.AppendLine("IconMode=" + IconMode.ToString());
-                sb.AppendLine("UseCoverColor=" + UseCoverColor.ToString());
-                sb.AppendLine("Accent=" + (Accent.ToArgb() & 0xFFFFFF).ToString("X6"));
-                sb.AppendLine("OsdScale=" + OsdScalePercent.ToString());
-                sb.AppendLine("AutoHideMs=" + AutoHideMs.ToString());
-                sb.AppendLine("Language=" + Language);
-                sb.AppendLine("HasCustomPosition=" + HasCustomPosition.ToString());
-                sb.AppendLine("CardX=" + CardX.ToString());
-                sb.AppendLine("CardY=" + CardY.ToString());
-                sb.AppendLine("HasFlyoutPosition=" + HasFlyoutPosition.ToString());
-                sb.AppendLine("FlyoutX=" + FlyoutX.ToString());
-                sb.AppendLine("FlyoutY=" + FlyoutY.ToString());
-                sb.AppendLine("BindingsVersion=2");
-                for (int i = 0; i < Bindings.Count; i++)
+                // Mirror to %AppData% so updating/moving a standalone exe never loses settings
+                string appData = GetAppDataSettingsPath();
+                if (!string.Equals(path, appData, StringComparison.OrdinalIgnoreCase))
                 {
-                    sb.AppendLine("Binding=" + Bindings[i].Serialize());
+                    try { WriteAtomic(appData, text, false); } catch { }
                 }
-
-                File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
             }
             catch { }
         }

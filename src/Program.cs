@@ -111,7 +111,7 @@ namespace SpotifyVolumeKnob
         public TrayAppContext(float dpi, bool justUpdated)
         {
             _dpi = dpi;
-            _settings = AppSettings.Load(dpi);
+            _settings = AppSettings.LoadWithRecovery(dpi, justUpdated);
             Lang.Current = _settings.Language;
 
             // Hidden control on the UI thread for safe BeginInvoke from the input hook thread
@@ -275,15 +275,28 @@ namespace SpotifyVolumeKnob
             return enabled && cur.Found && cur.Volume <= 0.005f && (!prev.Found || prev.Volume > 0.005f);
         }
 
+        internal static bool ShouldResumeFromZero(bool enabled, SpotifyAudioState prev, SpotifyAudioState cur)
+        {
+            return enabled && cur.Found && prev.Found && prev.Volume <= 0.005f && cur.Volume > 0.005f;
+        }
+
         private void OnActionTriggered(ActionKind action)
         {
             switch (action)
             {
                 case ActionKind.VolumeUp:
                     {
+                        SpotifyAudioState prev = SpotifyAudioController.GetState();
                         SpotifyAudioState st = SpotifyAudioController.AdjustVolume(_settings.StepPercent / 100f);
                         if (_settings.ShowOsd) _osd.ShowVolume(st);
                         if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
+                        if (ShouldResumeFromZero(_settings.PauseAtZero, prev, st))
+                        {
+                            MediaController.ResumeIfPaused(!_trackMonitor.Current.IsPlaying, delegate
+                            {
+                                try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                            });
+                        }
                         break;
                     }
                 case ActionKind.VolumeDown:
@@ -313,10 +326,18 @@ namespace SpotifyVolumeKnob
                 case ActionKind.Preset75:
                 case ActionKind.Preset100:
                     {
+                        SpotifyAudioState prev = SpotifyAudioController.GetState();
                         float level = Bindings.PresetLevel(action);
                         SpotifyAudioState st = SpotifyAudioController.SetVolume(level);
                         if (_settings.ShowOsd) _osd.ShowPreset(st);
                         if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
+                        if (ShouldResumeFromZero(_settings.PauseAtZero, prev, st))
+                        {
+                            MediaController.ResumeIfPaused(!_trackMonitor.Current.IsPlaying, delegate
+                            {
+                                try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                            });
+                        }
                         break;
                     }
                 case ActionKind.PlayPause:
@@ -339,6 +360,8 @@ namespace SpotifyVolumeKnob
 
         private void OnUpdaterRestart(string targetExe)
         {
+            try { _settings.Save(); } catch { }
+            try { _settings.SaveRestartSnapshot(); } catch { }
             try { _trayIcon.Visible = false; } catch { }
             try { _input.Dispose(); } catch { }
             try { _trackMonitor.Dispose(); } catch { }

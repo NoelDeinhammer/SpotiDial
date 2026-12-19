@@ -84,8 +84,8 @@ namespace SpotifyVolumeKnob
             Add("opt.wheel.sub", "Hold hotkey + scroll to change Spotify volume", "Halte-Taste + Scrollen ändert die Spotify-Lautstärke");
             Add("opt.startup", "Start with Windows", "Mit Windows starten");
             Add("opt.startup.sub", "Launch quietly in the system tray", "Startet leise im Infobereich");
-            Add("opt.pausezero", "Pause music at 0%", "Musik bei 0 % pausieren");
-            Add("opt.pausezero.sub", "Stop Spotify playback when volume reaches 0%", "Spotify pausieren, wenn Lautstärke 0 % erreicht");
+            Add("opt.pausezero", "Auto-pause at 0%", "Auto-Pause bei 0 %");
+            Add("opt.pausezero.sub", "Pause at 0% and resume when turning volume up", "Bei 0 % pausieren & beim Hochdrehen fortsetzen");
             Add("gen.tip", "Tip: double-click the tray icon to open these settings.", "Tipp: Doppelklick auf das Tray-Symbol öffnet diese Einstellungen.");
 
             Add("sec.overlay", "OVERLAY", "OVERLAY");

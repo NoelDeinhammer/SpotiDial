@@ -61,6 +61,21 @@ namespace SpotifyVolumeKnob
         /// </summary>
         public static void PauseIfPlaying(bool fallbackIsPlaying, Action onDone)
         {
+            SetPlaybackState(false, fallbackIsPlaying, onDone);
+        }
+
+        /// <summary>
+        /// Deterministically resumes Spotify without ever accidentally pausing a playing track.
+        /// Prefers Windows SMTC TryPlayAsync() (checks PlaybackStatus != Playing first),
+        /// and falls back to WM_APPCOMMAND only when SMTC is unavailable and fallbackIsPaused is true.
+        /// </summary>
+        public static void ResumeIfPaused(bool fallbackIsPaused, Action onDone)
+        {
+            SetPlaybackState(true, fallbackIsPaused, onDone);
+        }
+
+        private static void SetPlaybackState(bool wantPlay, bool fallbackAllowed, Action onDone)
+        {
             ThreadPool.QueueUserWorkItem(delegate
             {
                 bool handledBySmtc = false;
@@ -77,7 +92,12 @@ namespace SpotifyVolumeKnob
                             if (pb != null)
                             {
                                 handledBySmtc = true;
-                                if (pb.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                                bool isPlaying = (pb.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing);
+                                if (wantPlay && !isPlaying)
+                                {
+                                    AwaitWinRt(session.TryPlayAsync());
+                                }
+                                else if (!wantPlay && isPlaying)
                                 {
                                     AwaitWinRt(session.TryPauseAsync());
                                 }
@@ -90,7 +110,7 @@ namespace SpotifyVolumeKnob
                     handledBySmtc = false;
                 }
 
-                if (!handledBySmtc && fallbackIsPlaying)
+                if (!handledBySmtc && fallbackAllowed)
                 {
                     Send(ActionKind.PlayPause);
                 }
