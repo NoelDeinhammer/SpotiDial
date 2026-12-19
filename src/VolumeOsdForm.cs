@@ -714,7 +714,8 @@ namespace SpotifyVolumeKnob
             float dt = (float)Math.Min(0.05, Math.Max(0.0005, (now - _lastTickMs) / 1000.0));
             _lastTickMs = now;
 
-            _displayVolume = Gfx.Approach(_displayVolume, _targetVolume, dt, 20f);
+            float volSpeed = Math.Abs(_targetVolume - _displayVolume) > 0.15f ? 11.5f : 20f;
+            _displayVolume = Gfx.Approach(_displayVolume, _targetVolume, dt, volSpeed);
             _muteBlend = Gfx.Approach(_muteBlend, _muted ? 1f : 0f, dt, 14f);
             _hoverGlow = Gfx.Approach(_hoverGlow, (_hovered || _moveMode) ? 1f : 0f, dt, 14f);
             _ctrlReveal = Gfx.Approach(_ctrlReveal, ShouldShowControlsTarget ? 1f : 0f, dt, 16f);

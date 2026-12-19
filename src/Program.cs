@@ -91,6 +91,7 @@ namespace SpotifyVolumeKnob
         private readonly SpotifyTrackMonitor _trackMonitor;
         private readonly AlbumArtProvider _albumArt;
         private readonly AppUpdater _updater;
+        private readonly VolumeFader _fader;
         private readonly NotifyIcon _trayIcon;
         private readonly DarkMenuRenderer _menuRenderer;
         private Icon _customIcon;
@@ -129,6 +130,8 @@ namespace SpotifyVolumeKnob
 
             _albumArt = new AlbumArtProvider(_uiInvoker);
             _albumArt.ArtLoaded += OnAlbumArtLoaded;
+
+            _fader = new VolumeFader();
 
             _updater = new AppUpdater(_uiInvoker);
             _updater.StateChanged += RefreshTrayUi;
@@ -297,36 +300,102 @@ namespace SpotifyVolumeKnob
             {
                 case ActionKind.VolumeUp:
                     {
-                        SpotifyAudioState prev;
-                        SpotifyAudioState st = SpotifyAudioController.AdjustVolume(_settings.StepPercent / 100f, out prev);
-                        if (_settings.ShowOsd) _osd.ShowVolume(st);
-                        if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
-                        if (ShouldResumeFromZero(_settings.PauseAtZero, prev, st))
+                        bool useFade = _settings.StepPercent >= 8;
+                        SpotifyAudioState prev = SpotifyAudioController.GetState();
+                        if (!prev.Found)
                         {
-                            MediaController.ResumeIfPaused(!_trackMonitor.Current.IsPlaying, delegate
+                            if (_settings.ShowOsd) _osd.ShowVolume(prev);
+                            break;
+                        }
+                        float baseVol = (_fader.PendingTarget >= 0f) ? _fader.PendingTarget : prev.Volume;
+                        float target = (float)Math.Round(Math.Max(0f, Math.Min(1f, baseVol + _settings.StepPercent / 100f)), 2);
+                        SpotifyAudioState st = new SpotifyAudioState();
+                        st.Found = true;
+                        st.Volume = target;
+                        st.Muted = false;
+
+                        if (useFade && Math.Abs(target - prev.Volume) > 0.015f)
+                        {
+                            int durMs = Math.Max(80, Math.Min(180, (int)(Math.Abs(target - prev.Volume) * 600f)));
+                            if (_settings.ShowOsd) _osd.ShowVolume(st);
+                            if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
+                            if (ShouldResumeFromZero(_settings.PauseAtZero, prev, st))
                             {
-                                try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
-                            });
+                                MediaController.ResumeIfPaused(!_trackMonitor.Current.IsPlaying, delegate
+                                {
+                                    try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                                });
+                            }
+                            _fader.FadeTo(prev.Volume, target, durMs, delegate(float v) { SpotifyAudioController.SetVolume(v); }, null);
+                        }
+                        else
+                        {
+                            _fader.Cancel();
+                            st = SpotifyAudioController.AdjustVolume(_settings.StepPercent / 100f, out prev);
+                            if (_settings.ShowOsd) _osd.ShowVolume(st);
+                            if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
+                            if (ShouldResumeFromZero(_settings.PauseAtZero, prev, st))
+                            {
+                                MediaController.ResumeIfPaused(!_trackMonitor.Current.IsPlaying, delegate
+                                {
+                                    try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                                });
+                            }
                         }
                         break;
                     }
                 case ActionKind.VolumeDown:
                     {
-                        SpotifyAudioState prev;
-                        SpotifyAudioState st = SpotifyAudioController.AdjustVolume(-_settings.StepPercent / 100f, out prev);
-                        if (_settings.ShowOsd) _osd.ShowVolume(st);
-                        if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
-                        if (ShouldPauseAtZero(_settings.PauseAtZero, prev, st))
+                        bool useFade = _settings.StepPercent >= 8;
+                        SpotifyAudioState prev = SpotifyAudioController.GetState();
+                        if (!prev.Found)
                         {
-                            MediaController.PauseIfPlaying(_trackMonitor.Current.IsPlaying, delegate
+                            if (_settings.ShowOsd) _osd.ShowVolume(prev);
+                            break;
+                        }
+                        float baseVol = (_fader.PendingTarget >= 0f) ? _fader.PendingTarget : prev.Volume;
+                        float target = (float)Math.Round(Math.Max(0f, Math.Min(1f, baseVol - _settings.StepPercent / 100f)), 2);
+                        SpotifyAudioState st = new SpotifyAudioState();
+                        st.Found = true;
+                        st.Volume = target;
+                        st.Muted = prev.Muted;
+
+                        if (useFade && Math.Abs(target - prev.Volume) > 0.015f)
+                        {
+                            int durMs = Math.Max(80, Math.Min(180, (int)(Math.Abs(target - prev.Volume) * 600f)));
+                            if (_settings.ShowOsd) _osd.ShowVolume(st);
+                            if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
+                            bool pauseAtEnd = ShouldPauseAtZero(_settings.PauseAtZero, prev, st);
+                            _fader.FadeTo(prev.Volume, target, durMs, delegate(float v) { SpotifyAudioController.SetVolume(v); }, delegate
                             {
-                                try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                                if (pauseAtEnd)
+                                {
+                                    MediaController.PauseIfPlaying(_trackMonitor.Current.IsPlaying, delegate
+                                    {
+                                        try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                                    });
+                                }
                             });
+                        }
+                        else
+                        {
+                            _fader.Cancel();
+                            st = SpotifyAudioController.AdjustVolume(-_settings.StepPercent / 100f, out prev);
+                            if (_settings.ShowOsd) _osd.ShowVolume(st);
+                            if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
+                            if (ShouldPauseAtZero(_settings.PauseAtZero, prev, st))
+                            {
+                                MediaController.PauseIfPlaying(_trackMonitor.Current.IsPlaying, delegate
+                                {
+                                    try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                                });
+                            }
                         }
                         break;
                     }
                 case ActionKind.Mute:
                     {
+                        _fader.Cancel();
                         SpotifyAudioState st = SpotifyAudioController.ToggleMute();
                         if (_settings.ShowOsd) _osd.ShowVolume(st);
                         if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
@@ -337,25 +406,48 @@ namespace SpotifyVolumeKnob
                 case ActionKind.Preset75:
                 case ActionKind.Preset100:
                     {
-                        SpotifyAudioState prev;
                         float level = _settings.GetPresetPercent(action) / 100f;
-                        SpotifyAudioState st = SpotifyAudioController.SetVolume(level, out prev);
-                        if (_settings.ShowOsd) _osd.ShowPreset(st);
-                        if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(st);
-                        if (ShouldPauseAtZero(_settings.PauseAtZero, prev, st))
+                        SpotifyAudioState prev = SpotifyAudioController.GetState();
+                        if (!prev.Found)
                         {
-                            MediaController.PauseIfPlaying(_trackMonitor.Current.IsPlaying, delegate
-                            {
-                                try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
-                            });
+                            if (_settings.ShowOsd) _osd.ShowPreset(prev);
+                            break;
                         }
-                        else if (ShouldResumeFromZero(_settings.PauseAtZero, prev, st))
+
+                        SpotifyAudioState targetState = new SpotifyAudioState();
+                        targetState.Found = true;
+                        targetState.Volume = level;
+                        targetState.Muted = (level <= 0.005f) && prev.Muted;
+
+                        if (_settings.ShowOsd) _osd.ShowPreset(targetState);
+                        if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.UpdateLiveVolume(targetState);
+
+                        bool resumeNow = ShouldResumeFromZero(_settings.PauseAtZero, prev, targetState);
+                        bool pauseAtEnd = ShouldPauseAtZero(_settings.PauseAtZero, prev, targetState);
+
+                        if (resumeNow)
                         {
                             MediaController.ResumeIfPaused(!_trackMonitor.Current.IsPlaying, delegate
                             {
                                 try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
                             });
                         }
+
+                        float dist = Math.Abs(level - prev.Volume);
+                        int durMs = dist <= 0.015f ? 0 : Math.Max(140, Math.Min(380, (int)(dist * 360f)));
+                        _fader.FadeTo(prev.Volume, level, durMs, delegate(float v)
+                        {
+                            SpotifyAudioController.SetVolume(v);
+                        }, delegate
+                        {
+                            if (pauseAtEnd)
+                            {
+                                MediaController.PauseIfPlaying(_trackMonitor.Current.IsPlaying, delegate
+                                {
+                                    try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                                });
+                            }
+                        });
                         break;
                     }
                 case ActionKind.PlayPause:
@@ -384,6 +476,7 @@ namespace SpotifyVolumeKnob
             try { _input.Dispose(); } catch { }
             try { _trackMonitor.Dispose(); } catch { }
             try { _albumArt.Dispose(); } catch { }
+            try { _fader.Dispose(); } catch { }
             try { _updater.Dispose(); } catch { }
             Program.ReleaseSingleInstanceMutex();
 
@@ -608,6 +701,7 @@ namespace SpotifyVolumeKnob
                     _startupTrimTimer.Dispose();
                     _startupTrimTimer = null;
                 }
+                _fader.Dispose();
                 _updater.Dispose();
                 _albumArt.Dispose();
                 _trackMonitor.Dispose();

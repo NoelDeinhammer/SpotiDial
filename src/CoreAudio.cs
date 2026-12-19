@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace SpotifyVolumeKnob
 {
@@ -10,6 +11,98 @@ namespace SpotifyVolumeKnob
         public bool Found;
         public float Volume; // 0.0 to 1.0
         public bool Muted;
+    }
+
+    /// <summary>
+    /// Smooth cubic ease-out volume ramp for preset jumps (e.g. 5% -> 100%) and large steps.
+    /// Zero background CPU when idle; immediately cancellable when another hotkey arrives.
+    /// </summary>
+    public sealed class VolumeFader : IDisposable
+    {
+        private int _generation;
+        private float _activeTarget = -1f;
+        private volatile bool _disposed;
+
+        public float PendingTarget
+        {
+            get { return _activeTarget; }
+        }
+
+        public void Cancel()
+        {
+            Interlocked.Increment(ref _generation);
+            _activeTarget = -1f;
+        }
+
+        public void FadeTo(float startVol, float targetVol, int durationMs, Action<float> applyStep, Action onComplete)
+        {
+            if (_disposed) return;
+            startVol = Clamp01(startVol);
+            targetVol = Clamp01(targetVol);
+            int gen = Interlocked.Increment(ref _generation);
+            _activeTarget = targetVol;
+
+            if (durationMs <= 16 || Math.Abs(targetVol - startVol) <= 0.015f)
+            {
+                _activeTarget = -1f;
+                if (applyStep != null) applyStep(targetVol);
+                if (onComplete != null) onComplete();
+                return;
+            }
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    Stopwatch sw = Stopwatch.StartNew();
+                    double dur = durationMs;
+                    float lastSent = startVol;
+
+                    while (!_disposed && gen == _generation)
+                    {
+                        double elapsed = sw.Elapsed.TotalMilliseconds;
+                        float t = (float)Math.Min(1.0, Math.Max(0.0, elapsed / dur));
+                        float inv = 1f - t;
+                        float eased = 1f - inv * inv * inv; // EaseOutCubic
+                        float v = startVol + (targetVol - startVol) * eased;
+                        v = (float)Math.Round(Clamp01(v), 3);
+
+                        if (Math.Abs(v - lastSent) >= 0.004f || t >= 1f)
+                        {
+                            lastSent = (t >= 1f) ? targetVol : v;
+                            if (applyStep != null) applyStep(lastSent);
+                        }
+
+                        if (t >= 1f)
+                        {
+                            if (gen == _generation)
+                            {
+                                _activeTarget = -1f;
+                                if (onComplete != null) onComplete();
+                            }
+                            return;
+                        }
+
+                        Thread.Sleep(8);
+                    }
+                }
+                catch
+                {
+                    if (gen == _generation) _activeTarget = -1f;
+                }
+            });
+        }
+
+        private static float Clamp01(float v)
+        {
+            return v < 0f ? 0f : (v > 1f ? 1f : v);
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            Cancel();
+        }
     }
 
     public static class SpotifyAudioController
