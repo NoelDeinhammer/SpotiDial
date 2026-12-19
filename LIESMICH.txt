@@ -1,8 +1,8 @@
-Spotify Volume Knob 2.0 (Portable – Liquid Glass)
-=================================================
+Spotify Volume Knob 2.7 (Portable)
+==================================
 
-Steuere nur Spotify mit einem modernen Apple-Style Liquid-Glass-Overlay,
-ohne deine Windows-Systemlautstärke zu verändern.
+Steuere nur Spotify mit 6 komplett verschiedenen Glas-Overlay-Layouts,
+120-FPS-Animationen und einem kompakten Tray-Flyout (kein Taskleisten-Fenster!).
 
 Standard-Kürzel (alle in den Einstellungen frei anpassbar!):
 - Strg + Lautstärkerad drehen    -> Spotify lauter / leiser
@@ -12,11 +12,13 @@ Standard-Kürzel (alle in den Einstellungen frei anpassbar!):
 - Mausrad gedrückt + Links/Rechts -> Vorheriger / Nächster Titel
 - Mausrad gedrückt + Seitentaste  -> Play / Pause
 
-Einstellungen (Doppelklick oder Rechtsklick auf das Tray-Symbol):
-- Allgemein:   Halte-Taste, Schrittgröße, Mausrad, Autostart, Deutsch / English
-- Aussehen:    Aktueller Titel & Titelwechsel-Popup, Akzentfarbe (inkl. Farbregler),
-               Overlay-Größe, Auto-Hide-Dauer, Mini-Bildschirm & Drag-to-Reposition
-- Steuerung:   Eigene Tastatur- & Maus-Kombinationen direkt aufnehmen
+Einstellungen (Linksklick, Doppelklick oder Rechtsklick auf das Tray-Symbol):
+- Allgemein:   Halte-Taste, Schrittgröße, Mausrad, Autostart, Deutsch / English, Hotkeys neu laden
+- Aussehen:    Aktueller Titel & Titelwechsel-Popup, 6 Overlay-Layouts (Cover-Karte /
+               Kompakt-Kapsel / Drehrad / Plattenspieler / Spektrum-EQ / Wellenform),
+               Cover-Farbe oder feste Farbe, Overlay-Größe, Auto-Hide-Dauer, Position
+- Kürzel:      Eigene Tastatur- & Maus-Kombinationen direkt aufnehmen
+  (Tipp: Doppelklick oben im Flyout dockt es wieder rechts unten ans Tray an!)
 
 Portable-Modus:
 - Alle Einstellungen werden direkt neben der .exe in "settings.ini" gespeichert.

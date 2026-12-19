@@ -24,6 +24,8 @@ namespace SpotifyVolumeKnob
         private readonly Timer _pollTimer;
         private readonly StringBuilder _titleBuf = new StringBuilder(256);
         private IntPtr _cachedHwnd = IntPtr.Zero;
+        private int _lastProcScanTick;
+        private bool _forceProcScan = true;
         private int _pendingDirection = 1;
         private DateTime _directionSetAt = DateTime.MinValue;
         private TrackInfo _current;
@@ -55,6 +57,7 @@ namespace SpotifyVolumeKnob
         /// <summary>Triggers faster follow-up polls right after a media hotkey.</summary>
         public void TriggerQuickRefresh()
         {
+            _forceProcScan = true;
             _pollTimer.Stop();
             _pollTimer.Interval = 220;
             _pollTimer.Start();
@@ -166,6 +169,14 @@ namespace SpotifyVolumeKnob
                     return t;
                 }
             }
+
+            int nowTick = Environment.TickCount;
+            if (!_forceProcScan && unchecked(nowTick - _lastProcScanTick) < 2500)
+            {
+                return null;
+            }
+            _forceProcScan = false;
+            _lastProcScanTick = nowTick;
 
             _cachedHwnd = FindSpotifyMainWindow();
             if (_cachedHwnd == IntPtr.Zero) return null;

@@ -49,6 +49,14 @@ namespace SpotifyVolumeKnob
         private readonly Thread _thread;
         private readonly ManualResetEvent _ready = new ManualResetEvent(false);
         private readonly System.Windows.Forms.Timer _watchdog;
+
+        // Strict single-threaded FIFO replay queue so synthetic mouse DOWN/UP can NEVER reorder!
+        private readonly object _replayLock = new object();
+        private readonly Queue<Action> _replayQueue = new Queue<Action>();
+        private readonly AutoResetEvent _replaySignal = new AutoResetEvent(false);
+        private readonly Thread _replayThread;
+        private volatile bool _replayStop;
+
         private uint _threadId;
         private IntPtr _kbHook = IntPtr.Zero;
         private IntPtr _msHook = IntPtr.Zero;
@@ -83,6 +91,11 @@ namespace SpotifyVolumeKnob
             _msProc = MouseProc;
             _lastHookTick = unchecked((int)Native.GetTickCount());
             _lastReinstallTick = _lastHookTick;
+
+            _replayThread = new Thread(ReplayWorkerMain);
+            _replayThread.IsBackground = true;
+            _replayThread.Name = "SpotifyVolumeKnob input replay";
+            _replayThread.Start();
 
             _thread = new Thread(HookThreadMain);
             _thread.IsBackground = true;
@@ -234,6 +247,10 @@ namespace SpotifyVolumeKnob
             _suppressedKeys.Clear();
             for (int i = 0; i < _mstate.Length; i++)
             {
+                if (_mstate[i] == MS_PASSTHROUGH)
+                {
+                    QueueSendMouseButton(i, false);
+                }
                 _mstate[i] = MS_UP;
                 _mstateTick[i] = 0;
                 _suppressUp[i] = false;
@@ -301,6 +318,7 @@ namespace SpotifyVolumeKnob
             uint age = unchecked(Native.GetTickCount() - _mstateTick[idx]);
             if (age > 15000u)
             {
+                if (_mstate[idx] == MS_PASSTHROUGH) QueueSendMouseButton(idx, false);
                 _mstate[idx] = MS_UP;
                 return false;
             }
@@ -389,36 +407,51 @@ namespace SpotifyVolumeKnob
             }
         }
 
-        // Dispatch SendInput asynchronously so low-level hooks ALWAYS return in <0.05ms!
-        private static void QueueSendMouseButton(int button, bool down)
+        private void ReplayWorkerMain()
         {
-            ThreadPool.QueueUserWorkItem(delegate
+            while (!_replayStop)
             {
-                try { Native.SendMouseButton(button, down); } catch { }
-            });
-        }
-
-        private static void QueueSendMouseClick(int button)
-        {
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                try
+                _replaySignal.WaitOne(200);
+                while (true)
                 {
-                    Native.SendMouseButton(button, true);
-                    Native.SendMouseButton(button, false);
+                    Action work = null;
+                    lock (_replayLock)
+                    {
+                        if (_replayQueue.Count > 0)
+                            work = _replayQueue.Dequeue();
+                    }
+                    if (work == null) break;
+                    try { work(); } catch { }
                 }
-                catch { }
-            });
+            }
         }
 
-        private static void MaskAltWinAsync()
+        private void EnqueueReplay(Action work)
+        {
+            if (_replayStop) return;
+            lock (_replayLock)
+            {
+                _replayQueue.Enqueue(work);
+            }
+            try { _replaySignal.Set(); } catch { }
+        }
+
+        // Strict FIFO async SendInput: hook callbacks return in <0.05ms AND DOWN/UP never reorder!
+        private void QueueSendMouseButton(int button, bool down)
+        {
+            EnqueueReplay(delegate { Native.SendMouseButton(button, down); });
+        }
+
+        private void QueueSendMouseClick(int button)
+        {
+            EnqueueReplay(delegate { Native.SendMouseClick(button); });
+        }
+
+        private void MaskAltWinAsync()
         {
             if (IsDown(0x12) || IsDown(0x5B) || IsDown(0x5C))
             {
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    try { Native.SendKeyTap(0xE8); } catch { }
-                });
+                EnqueueReplay(delegate { Native.SendKeyTap(0xE8); });
             }
         }
 
@@ -582,7 +615,7 @@ namespace SpotifyVolumeKnob
                 if (_mstate[b] != MS_PENDING) continue;
                 int dx = pt.X - _pendingPos[b].X;
                 int dy = pt.Y - _pendingPos[b].Y;
-                if (dx * dx + dy * dy > 100)
+                if (dx * dx + dy * dy > 196)
                 {
                     _mstate[b] = MS_PASSTHROUGH;
                     _mstateTick[b] = Native.GetTickCount();
@@ -597,6 +630,13 @@ namespace SpotifyVolumeKnob
 
             if (down)
             {
+                // If an earlier drag lost its UP (e.g., focus entered an admin window), release cleanly first
+                if (_mstate[b] == MS_PASSTHROUGH)
+                {
+                    _mstate[b] = MS_UP;
+                    QueueSendMouseButton(b, false);
+                }
+
                 KeyBinding bd = Match(InputForButton(b), 0);
                 if (bd != null)
                 {
@@ -628,7 +668,15 @@ namespace SpotifyVolumeKnob
             _mstateTick[b] = 0;
             if (st == MS_PENDING)
             {
+                // Atomic DOWN+UP click in strict FIFO order
                 QueueSendMouseClick(b);
+                return true;
+            }
+            if (st == MS_PASSTHROUGH)
+            {
+                // CRITICAL: Route UP through the EXACT SAME FIFO queue as the queued DOWN
+                // so UP can NEVER overtake DOWN and leave the mouse button stuck down!
+                QueueSendMouseButton(b, false);
                 return true;
             }
             if (st == MS_GESTURE) return true;
@@ -805,6 +853,11 @@ namespace SpotifyVolumeKnob
                 }
             }
             catch { }
+
+            _replayStop = true;
+            try { _replaySignal.Set(); } catch { }
+            try { _replayThread.Join(300); } catch { }
+            _replaySignal.Close();
             _ready.Close();
         }
     }

@@ -19,6 +19,16 @@ namespace SpotifyVolumeKnob
         BottomRight
     }
 
+    public enum OverlayIconMode
+    {
+        AlbumCover,
+        SpotifyLogo,
+        VolumeKnob,
+        Vinyl,
+        Equalizer,
+        Waveform
+    }
+
     public sealed class AppSettings
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -31,6 +41,8 @@ namespace SpotifyVolumeKnob
         public bool ShowOsd { get; set; }
         public bool ShowTrackInfo { get; set; }
         public bool ShowOnTrackChange { get; set; }
+        public OverlayIconMode IconMode { get; set; }
+        public bool UseCoverColor { get; set; }
         public Color Accent { get; set; }
         public int OsdScalePercent { get; set; }
         public int AutoHideMs { get; set; }
@@ -38,6 +50,9 @@ namespace SpotifyVolumeKnob
         public bool HasCustomPosition { get; set; }
         public int CardX { get; set; }
         public int CardY { get; set; }
+        public bool HasFlyoutPosition { get; set; }
+        public int FlyoutX { get; set; }
+        public int FlyoutY { get; set; }
         public List<KeyBinding> Bindings { get; set; }
 
         public AppSettings()
@@ -48,6 +63,8 @@ namespace SpotifyVolumeKnob
             ShowOsd = true;
             ShowTrackInfo = true;
             ShowOnTrackChange = true;
+            IconMode = OverlayIconMode.AlbumCover;
+            UseCoverColor = true;
             Accent = DefaultAccent;
             OsdScalePercent = 100;
             AutoHideMs = 1600;
@@ -55,6 +72,9 @@ namespace SpotifyVolumeKnob
             HasCustomPosition = false;
             CardX = 0;
             CardY = 0;
+            HasFlyoutPosition = false;
+            FlyoutX = 0;
+            FlyoutY = 0;
             Bindings = SpotifyVolumeKnob.Bindings.CreateDefaults();
         }
 
@@ -143,6 +163,15 @@ namespace SpotifyVolumeKnob
                         case "showontrackchange":
                             if (bool.TryParse(val, out bv)) s.ShowOnTrackChange = bv;
                             break;
+                        case "iconmode":
+                            {
+                                OverlayIconMode im;
+                                if (Enum.TryParse<OverlayIconMode>(val, true, out im)) s.IconMode = im;
+                                break;
+                            }
+                        case "usecovercolor":
+                            if (bool.TryParse(val, out bv)) s.UseCoverColor = bv;
+                            break;
                         case "accent":
                             {
                                 int argb;
@@ -167,6 +196,15 @@ namespace SpotifyVolumeKnob
                             break;
                         case "cardy":
                             if (int.TryParse(val, out iv)) { s.CardY = iv; hasCardPos = true; }
+                            break;
+                        case "hasflyoutposition":
+                            if (bool.TryParse(val, out bv)) s.HasFlyoutPosition = bv;
+                            break;
+                        case "flyoutx":
+                            if (int.TryParse(val, out iv)) s.FlyoutX = iv;
+                            break;
+                        case "flyouty":
+                            if (int.TryParse(val, out iv)) s.FlyoutY = iv;
                             break;
                         case "osdx":
                             if (int.TryParse(val, out iv)) { legacyX = iv; hasLegacyPos = true; }
@@ -221,6 +259,8 @@ namespace SpotifyVolumeKnob
                 sb.AppendLine("ShowOsd=" + ShowOsd.ToString());
                 sb.AppendLine("ShowTrackInfo=" + ShowTrackInfo.ToString());
                 sb.AppendLine("ShowOnTrackChange=" + ShowOnTrackChange.ToString());
+                sb.AppendLine("IconMode=" + IconMode.ToString());
+                sb.AppendLine("UseCoverColor=" + UseCoverColor.ToString());
                 sb.AppendLine("Accent=" + (Accent.ToArgb() & 0xFFFFFF).ToString("X6"));
                 sb.AppendLine("OsdScale=" + OsdScalePercent.ToString());
                 sb.AppendLine("AutoHideMs=" + AutoHideMs.ToString());
@@ -228,6 +268,9 @@ namespace SpotifyVolumeKnob
                 sb.AppendLine("HasCustomPosition=" + HasCustomPosition.ToString());
                 sb.AppendLine("CardX=" + CardX.ToString());
                 sb.AppendLine("CardY=" + CardY.ToString());
+                sb.AppendLine("HasFlyoutPosition=" + HasFlyoutPosition.ToString());
+                sb.AppendLine("FlyoutX=" + FlyoutX.ToString());
+                sb.AppendLine("FlyoutY=" + FlyoutY.ToString());
                 sb.AppendLine("BindingsVersion=2");
                 for (int i = 0; i < Bindings.Count; i++)
                 {

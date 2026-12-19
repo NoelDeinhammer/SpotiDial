@@ -107,6 +107,7 @@ namespace SpotifyVolumeKnob
         public const uint INPUT_MOUSE = 0;
         public const uint INPUT_KEYBOARD = 1;
         public const uint KEYEVENTF_KEYUP = 0x0002;
+        public const uint WDA_NONE = 0x00000000;
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
         [DllImport("user32.dll", SetLastError = true)]
@@ -174,6 +175,13 @@ namespace SpotifyVolumeKnob
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetWindowDisplayAffinity(IntPtr hWnd, out uint pdwAffinity);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmFlush();
+
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
 
@@ -213,6 +221,46 @@ namespace SpotifyVolumeKnob
         [DllImport("kernel32.dll")]
         public static extern uint GetTickCount();
 
+        [DllImport("winmm.dll")]
+        public static extern uint timeBeginPeriod(uint uPeriod);
+
+        [DllImport("winmm.dll")]
+        public static extern uint timeEndPeriod(uint uPeriod);
+
+        public const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
+        public const uint TIMER_ALL_ACCESS = 0x001F0003;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr CreateWaitableTimerEx(IntPtr lpTimerAttributes, string lpTimerName, uint dwFlags, uint dwDesiredAccess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetWaitableTimer(IntPtr hTimer, ref long lpDueTime, int lPeriod, IntPtr pfnCompletionRoutine, IntPtr lpArgToCompletionRoutine, [MarshalAs(UnmanagedType.Bool)] bool fResume);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool DestroyIcon(IntPtr hIcon);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int width, int height, IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
+
+        public const uint SRCCOPY = 0x00CC0020;
+
         public static bool TryGetLastInputTick(out uint tick)
         {
             LASTINPUTINFO info = new LASTINPUTINFO();
@@ -226,11 +274,12 @@ namespace SpotifyVolumeKnob
             return false;
         }
 
-        public static bool TryExcludeFromCapture(IntPtr hwnd)
+        public static bool TrySetCaptureExcluded(IntPtr hwnd, bool excluded)
         {
+            if (hwnd == IntPtr.Zero) return false;
             try
             {
-                return SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                return SetWindowDisplayAffinity(hwnd, excluded ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
             }
             catch
             {
@@ -254,17 +303,8 @@ namespace SpotifyVolumeKnob
         // button: 0 Left, 1 Right, 2 Middle, 3 X1 (Back), 4 X2 (Forward)
         public static void SendMouseButton(int button, bool down)
         {
-            uint flags = 0;
-            uint data = 0;
-            switch (button)
-            {
-                case 0: flags = down ? 0x0002u : 0x0004u; break;
-                case 1: flags = down ? 0x0008u : 0x0010u; break;
-                case 2: flags = down ? 0x0020u : 0x0040u; break;
-                case 3: flags = down ? 0x0080u : 0x0100u; data = 1; break;
-                case 4: flags = down ? 0x0080u : 0x0100u; data = 2; break;
-                default: return;
-            }
+            uint flags, data;
+            if (!GetMouseFlags(button, down, out flags, out data)) return;
 
             INPUT[] inputs = new INPUT[1];
             inputs[0].type = INPUT_MOUSE;
@@ -272,6 +312,42 @@ namespace SpotifyVolumeKnob
             inputs[0].u.mi.mouseData = data;
             inputs[0].u.mi.dwExtraInfo = Marker;
             SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        // Sends DOWN + UP atomically in a single SendInput(2) call so a button can never get stuck down
+        public static void SendMouseClick(int button)
+        {
+            uint fDown, dDown, fUp, dUp;
+            if (!GetMouseFlags(button, true, out fDown, out dDown)) return;
+            if (!GetMouseFlags(button, false, out fUp, out dUp)) return;
+
+            INPUT[] inputs = new INPUT[2];
+            inputs[0].type = INPUT_MOUSE;
+            inputs[0].u.mi.dwFlags = fDown;
+            inputs[0].u.mi.mouseData = dDown;
+            inputs[0].u.mi.dwExtraInfo = Marker;
+
+            inputs[1].type = INPUT_MOUSE;
+            inputs[1].u.mi.dwFlags = fUp;
+            inputs[1].u.mi.mouseData = dUp;
+            inputs[1].u.mi.dwExtraInfo = Marker;
+
+            SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        private static bool GetMouseFlags(int button, bool down, out uint flags, out uint data)
+        {
+            flags = 0;
+            data = 0;
+            switch (button)
+            {
+                case 0: flags = down ? 0x0002u : 0x0004u; return true;
+                case 1: flags = down ? 0x0008u : 0x0010u; return true;
+                case 2: flags = down ? 0x0020u : 0x0040u; return true;
+                case 3: flags = down ? 0x0080u : 0x0100u; data = 1; return true;
+                case 4: flags = down ? 0x0080u : 0x0100u; data = 2; return true;
+                default: return false;
+            }
         }
 
         [StructLayout(LayoutKind.Sequential)]

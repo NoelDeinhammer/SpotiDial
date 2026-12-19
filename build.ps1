@@ -91,6 +91,7 @@ $sources = @(
     (Join-Path $root "src\CoreAudio.cs"),
     (Join-Path $root "src\MediaController.cs"),
     (Join-Path $root "src\TrackMonitor.cs"),
+    (Join-Path $root "src\AlbumArtProvider.cs"),
     (Join-Path $root "src\InputHooks.cs"),
     (Join-Path $root "src\Gfx.cs"),
     (Join-Path $root "src\VolumeOsdForm.cs"),
@@ -98,6 +99,9 @@ $sources = @(
     (Join-Path $root "src\Settings.cs"),
     (Join-Path $root "src\Program.cs")
 )
+
+$fw = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+$winmd = "C:\Windows\System32\WinMetadata"
 
 & $csc `
     /nologo `
@@ -109,6 +113,11 @@ $sources = @(
     /r:System.dll `
     /r:System.Drawing.dll `
     /r:System.Windows.Forms.dll `
+    /r:"$fw\System.Runtime.dll" `
+    /r:"$fw\System.Runtime.InteropServices.WindowsRuntime.dll" `
+    /r:"$winmd\Windows.Foundation.winmd" `
+    /r:"$winmd\Windows.Media.winmd" `
+    /r:"$winmd\Windows.Storage.winmd" `
     @sources
 
 if ($LASTEXITCODE -ne 0) {
@@ -128,11 +137,16 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $copied = $outExe
 try {
-    Copy-Item $stageExe $outExe -Force -ErrorAction Stop
-} catch {
-    $copied = Join-Path $root "SpotifyVolumeKnob-new.exe"
-    Copy-Item $stageExe $copied -Force
-    Write-Host "Note: SpotifyVolumeKnob.exe is currently running, saved update as $copied"
+    try {
+        Copy-Item $stageExe $outExe -Force -ErrorAction Stop
+    } catch {
+        # Move locked exe out to %TEMP% (NTFS rename succeeds even on mapped executables)
+        $tempOld = Join-Path $env:TEMP ("svk_old_" + [Guid]::NewGuid().ToString("N") + ".exe")
+        Move-Item $outExe $tempOld -Force -ErrorAction Stop
+        Copy-Item $stageExe $outExe -Force -ErrorAction Stop
+    }
+    # Clean up any leftover old exe variants so only ONE version exists in the folder
+    Get-ChildItem -Path $root -Filter "SpotifyVolumeKnob-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 } finally {
     if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
 }

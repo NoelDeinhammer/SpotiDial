@@ -52,10 +52,29 @@ namespace SpotifyVolumeKnob
         static Lang()
         {
             Add("app.title", "Spotify Volume Knob", "Spotify Volume Knob");
+            Add("app.short", "Volume Knob", "Volume Knob");
+            Add("tag.version", "v2.7", "v2.7");
             Add("tag.portable", "Portable", "Portable");
             Add("tab.general", "General", "Allgemein");
             Add("tab.appearance", "Appearance", "Aussehen");
-            Add("tab.controls", "Controls", "Steuerung");
+            Add("tab.controls", "Shortcuts", "Kürzel");
+            Add("sub.general", "Hotkeys, behavior & language", "Tasten, Verhalten & Sprache");
+            Add("sub.appearance", "Glass style, cover & placement", "Glas-Stil, Cover & Position");
+            Add("sub.controls", "Click any keycap to rebind", "Kürzel anklicken zum Ändern");
+            Add("status.playing", "Playing", "Läuft");
+            Add("status.paused", "Paused", "Pausiert");
+            Add("status.idle", "Not playing", "Nichts aktiv");
+            Add("btn.move", "Move", "Verschieben");
+            Add("btn.reload", "Reload hotkeys", "Hotkeys neu laden");
+            Add("tip.dock", "Double-click header to dock to tray", "Doppelklick oben dockt ans Tray");
+            Add("icon.cover.short", "Cover", "Cover");
+            Add("icon.spotify.short", "Compact", "Kompakt");
+            Add("icon.knob.short", "Dial", "Rad");
+            Add("icon.vinyl.short", "Vinyl", "Vinyl");
+            Add("icon.eq.short", "EQ", "EQ");
+            Add("icon.wave.short", "Wave", "Welle");
+            Add("color.cover.short", "Cover", "Cover");
+            Add("color.fixed.short", "Fixed", "Fest");
 
             Add("sec.hotkey", "HOLD HOTKEY", "HALTE-TASTE");
             Add("sec.step", "VOLUME STEP", "LAUTSTÄRKE-SCHRITT");
@@ -76,6 +95,16 @@ namespace SpotifyVolumeKnob
             Add("opt.trackpop.sub", "Briefly show the overlay when a new song starts", "Overlay kurz zeigen, wenn ein neuer Song startet");
             Add("osd.paused", "Paused", "Pausiert");
             Add("sec.accent", "ACCENT COLOR", "AKZENTFARBE");
+            Add("sec.iconmode", "OVERLAY STYLE", "OVERLAY-STIL");
+            Add("icon.cover", "Album card", "Cover-Karte");
+            Add("icon.spotify", "Compact capsule", "Kompakt-Kapsel");
+            Add("icon.knob", "Rotary dial", "Drehrad");
+            Add("icon.vinyl", "Turntable", "Plattenspieler");
+            Add("icon.eq", "Spectrum EQ", "Spektrum-EQ");
+            Add("icon.wave", "Waveform ribbon", "Wellenform");
+            Add("sec.colormode", "PILL COLOR", "PILLEN-FARBE");
+            Add("color.cover", "Cover color", "Cover-Farbe");
+            Add("color.fixed", "Fixed color", "Feste Farbe");
             Add("sec.size", "SIZE", "GRÖSSE");
             Add("sec.autohide", "AUTO-HIDE AFTER", "AUSBLENDEN NACH");
             Add("sec.position", "POSITION", "POSITION");
