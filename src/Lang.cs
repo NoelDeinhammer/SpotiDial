@@ -53,7 +53,7 @@ namespace SpotifyVolumeKnob
         {
             Add("app.title", "Spotify Volume Knob", "Spotify Volume Knob");
             Add("app.short", "Volume Knob", "Volume Knob");
-            Add("tag.version", "v2.8", "v2.8");
+            Add("tag.version", "v2.9", "v2.9");
             Add("tag.portable", "Portable", "Portable");
             Add("tab.general", "General", "Allgemein");
             Add("tab.appearance", "Appearance", "Aussehen");
@@ -84,6 +84,8 @@ namespace SpotifyVolumeKnob
             Add("opt.wheel.sub", "Hold hotkey + scroll to change Spotify volume", "Halte-Taste + Scrollen ändert die Spotify-Lautstärke");
             Add("opt.startup", "Start with Windows", "Mit Windows starten");
             Add("opt.startup.sub", "Launch quietly in the system tray", "Startet leise im Infobereich");
+            Add("opt.pausezero", "Pause music at 0%", "Musik bei 0 % pausieren");
+            Add("opt.pausezero.sub", "Stop Spotify playback when volume reaches 0%", "Spotify pausieren, wenn Lautstärke 0 % erreicht");
             Add("gen.tip", "Tip: double-click the tray icon to open these settings.", "Tipp: Doppelklick auf das Tray-Symbol öffnet diese Einstellungen.");
 
             Add("sec.overlay", "OVERLAY", "OVERLAY");

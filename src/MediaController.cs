@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
+using System.Threading;
+using Windows.Foundation;
+using Windows.Media.Control;
 
 namespace SpotifyVolumeKnob
 {
@@ -49,6 +52,88 @@ namespace SpotifyVolumeKnob
             }
 
             Native.SendKeyTap(fallbackVk);
+        }
+
+        /// <summary>
+        /// Deterministically pauses Spotify without ever accidentally resuming a paused track.
+        /// Prefers Windows SMTC TryPauseAsync() (checks PlaybackStatus == Playing first),
+        /// and falls back to WM_APPCOMMAND only when SMTC is unavailable and fallbackIsPlaying is true.
+        /// </summary>
+        public static void PauseIfPlaying(bool fallbackIsPlaying, Action onDone)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool handledBySmtc = false;
+                try
+                {
+                    GlobalSystemMediaTransportControlsSessionManager mgr =
+                        AwaitWinRt(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
+                    if (mgr != null)
+                    {
+                        GlobalSystemMediaTransportControlsSession session = FindSpotifySmtcSession(mgr);
+                        if (session != null)
+                        {
+                            GlobalSystemMediaTransportControlsSessionPlaybackInfo pb = session.GetPlaybackInfo();
+                            if (pb != null)
+                            {
+                                handledBySmtc = true;
+                                if (pb.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                                {
+                                    AwaitWinRt(session.TryPauseAsync());
+                                }
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    handledBySmtc = false;
+                }
+
+                if (!handledBySmtc && fallbackIsPlaying)
+                {
+                    Send(ActionKind.PlayPause);
+                }
+
+                if (onDone != null) onDone();
+            });
+        }
+
+        private static GlobalSystemMediaTransportControlsSession FindSpotifySmtcSession(GlobalSystemMediaTransportControlsSessionManager mgr)
+        {
+            try
+            {
+                IReadOnlyList<GlobalSystemMediaTransportControlsSession> sessions = mgr.GetSessions();
+                if (sessions != null)
+                {
+                    for (int i = 0; i < sessions.Count; i++)
+                    {
+                        string id = sessions[i].SourceAppUserModelId ?? "";
+                        if (id.IndexOf("Spotify", StringComparison.OrdinalIgnoreCase) >= 0) return sessions[i];
+                    }
+                }
+                GlobalSystemMediaTransportControlsSession cur = mgr.GetCurrentSession();
+                if (cur != null)
+                {
+                    string id = cur.SourceAppUserModelId ?? "";
+                    if (id.IndexOf("Spotify", StringComparison.OrdinalIgnoreCase) >= 0) return cur;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static T AwaitWinRt<T>(IAsyncOperation<T> op)
+        {
+            if (op == null) return default(T);
+            if (op.Status == AsyncStatus.Completed) return op.GetResults();
+            using (ManualResetEvent ev = new ManualResetEvent(false))
+            {
+                op.Completed = delegate { try { ev.Set(); } catch { } };
+                if (op.Status == AsyncStatus.Started) ev.WaitOne(2500);
+            }
+            if (op.Status == AsyncStatus.Completed) return op.GetResults();
+            return default(T);
         }
 
         private static IntPtr FindSpotifyWindow()

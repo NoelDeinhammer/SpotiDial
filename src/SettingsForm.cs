@@ -92,6 +92,7 @@ namespace SpotifyVolumeKnob
 
         private float _togWheel;
         private float _togStartup;
+        private float _togPauseZero;
         private float _togOsd;
         private float _togTrack;
         private float _togTrackPop;
@@ -181,6 +182,7 @@ namespace SpotifyVolumeKnob
 
             _togWheel = settings.MouseWheelEnabled ? 1f : 0f;
             _togStartup = AppSettings.IsStartupEnabled() ? 1f : 0f;
+            _togPauseZero = settings.PauseAtZero ? 1f : 0f;
             _togOsd = settings.ShowOsd ? 1f : 0f;
             _togTrack = settings.ShowTrackInfo ? 1f : 0f;
             _togTrackPop = settings.ShowOnTrackChange ? 1f : 0f;
@@ -467,12 +469,14 @@ namespace SpotifyVolumeKnob
 
             float targetWheel = _settings.MouseWheelEnabled ? 1f : 0f;
             float targetStartup = AppSettings.IsStartupEnabled() ? 1f : 0f;
+            float targetPauseZero = _settings.PauseAtZero ? 1f : 0f;
             float targetOsd = _settings.ShowOsd ? 1f : 0f;
             float targetTrack = _settings.ShowTrackInfo ? 1f : 0f;
             float targetTrackPop = _settings.ShowOnTrackChange ? 1f : 0f;
 
             if (Math.Abs(_togWheel - targetWheel) > 0.0015f) { _togWheel = Gfx.Approach(_togWheel, targetWheel, dt, 22f); stillAnimating = true; } else _togWheel = targetWheel;
             if (Math.Abs(_togStartup - targetStartup) > 0.0015f) { _togStartup = Gfx.Approach(_togStartup, targetStartup, dt, 22f); stillAnimating = true; } else _togStartup = targetStartup;
+            if (Math.Abs(_togPauseZero - targetPauseZero) > 0.0015f) { _togPauseZero = Gfx.Approach(_togPauseZero, targetPauseZero, dt, 22f); stillAnimating = true; } else _togPauseZero = targetPauseZero;
             if (Math.Abs(_togOsd - targetOsd) > 0.0015f) { _togOsd = Gfx.Approach(_togOsd, targetOsd, dt, 22f); stillAnimating = true; } else _togOsd = targetOsd;
             if (Math.Abs(_togTrack - targetTrack) > 0.0015f) { _togTrack = Gfx.Approach(_togTrack, targetTrack, dt, 22f); stillAnimating = true; } else _togTrack = targetTrack;
             if (Math.Abs(_togTrackPop - targetTrackPop) > 0.0015f) { _togTrackPop = Gfx.Approach(_togTrackPop, targetTrackPop, dt, 22f); stillAnimating = true; } else _togTrackPop = targetTrackPop;
@@ -740,6 +744,7 @@ namespace SpotifyVolumeKnob
             if (id.StartsWith("step:")) { _settings.StepPercent = (int)hit.Tag; _settings.Save(); NotifyChanged(); RenderLayered(false); return; }
             if (id == "tog:wheel") { _settings.MouseWheelEnabled = !_settings.MouseWheelEnabled; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "tog:startup") { AppSettings.SetStartupEnabled(!AppSettings.IsStartupEnabled()); NotifyChanged(); StartLoop(); return; }
+            if (id == "tog:pausezero") { _settings.PauseAtZero = !_settings.PauseAtZero; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "tog:osd") { _settings.ShowOsd = !_settings.ShowOsd; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "tog:track") { _settings.ShowTrackInfo = !_settings.ShowTrackInfo; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
             if (id == "tog:trackpop") { _settings.ShowOnTrackChange = !_settings.ShowOnTrackChange; _settings.Save(); NotifyChanged(); StartLoop(); return; }
@@ -1221,14 +1226,14 @@ namespace SpotifyVolumeKnob
 
         private void DrawGeneralTab(Graphics g, RectangleF body, float a)
         {
-            float gap = 12f;
+            float gap = 10f;
             float holdW = body.Width * 0.59f;
             float stepW = body.Width - holdW - gap;
 
             // Hold Hotkey (3x2 grid — widened slightly so "Strg+Shift" never clips)
-            RectangleF cHold = new RectangleF(body.X, body.Y, holdW, 136f);
+            RectangleF cHold = new RectangleF(body.X, body.Y, holdW, 124f);
             LiquidGlass.DrawBentoCard(g, cHold, 12f, a);
-            DrawSectionTitle(g, Lang.T("sec.hotkey"), cHold.X + 14f, cHold.Y + 12f, a);
+            DrawSectionTitle(g, Lang.T("sec.hotkey"), cHold.X + 14f, cHold.Y + 11f, a);
 
             float bw = (cHold.Width - 28f - 12f) / 3f;
             for (int i = 0; i < Bindings.MainHoldChoices.Length; i++)
@@ -1236,14 +1241,14 @@ namespace SpotifyVolumeKnob
                 HoldKind hk = Bindings.MainHoldChoices[i];
                 int col = i % 3;
                 int row = i / 3;
-                RectangleF r = new RectangleF(cHold.X + 14f + col * (bw + 6f), cHold.Y + 36f + row * 40f, bw, 32f);
+                RectangleF r = new RectangleF(cHold.X + 14f + col * (bw + 6f), cHold.Y + 34f + row * 38f, bw, 32f);
                 DrawPill(g, "hold:" + hk, r, Lang.HoldName(hk, hk), _settings.MainHold == hk, false, a, hk);
             }
 
             // Volume Step (2x2 grid)
-            RectangleF cStep = new RectangleF(body.X + holdW + gap, body.Y, stepW, 136f);
+            RectangleF cStep = new RectangleF(body.X + holdW + gap, body.Y, stepW, 124f);
             LiquidGlass.DrawBentoCard(g, cStep, 12f, a);
-            DrawSectionTitle(g, Lang.T("sec.step"), cStep.X + 14f, cStep.Y + 12f, a);
+            DrawSectionTitle(g, Lang.T("sec.step"), cStep.X + 14f, cStep.Y + 11f, a);
 
             int[] steps = new int[] { 2, 4, 5, 10 };
             float sw = (cStep.Width - 28f - 8f) / 2f;
@@ -1251,27 +1256,30 @@ namespace SpotifyVolumeKnob
             {
                 int col = i % 2;
                 int row = i / 2;
-                RectangleF r = new RectangleF(cStep.X + 14f + col * (sw + 8f), cStep.Y + 36f + row * 40f, sw, 32f);
+                RectangleF r = new RectangleF(cStep.X + 14f + col * (sw + 8f), cStep.Y + 34f + row * 38f, sw, 32f);
                 DrawPill(g, "step:" + steps[i], r, steps[i] + "%", _settings.StepPercent == steps[i], false, a, steps[i]);
             }
 
-            // Behavior
-            RectangleF cBeh = new RectangleF(body.X, cHold.Bottom + gap, body.Width, 128f);
+            // Behavior (3 compact toggle rows)
+            RectangleF cBeh = new RectangleF(body.X, cHold.Bottom + gap, body.Width, 154f);
             LiquidGlass.DrawBentoCard(g, cBeh, 12f, a);
-            DrawSectionTitle(g, Lang.T("sec.behavior"), cBeh.X + 14f, cBeh.Y + 11f, a);
-            DrawToggleRow(g, "tog:wheel", cBeh.X + 14f, cBeh.Y + 34f, cBeh.Width - 28f,
+            DrawSectionTitle(g, Lang.T("sec.behavior"), cBeh.X + 14f, cBeh.Y + 10f, a);
+            DrawToggleRow(g, "tog:wheel", cBeh.X + 14f, cBeh.Y + 29f, cBeh.Width - 28f,
                 Lang.T("opt.wheel"), Lang.T("opt.wheel.sub"), _togWheel, a);
-            DrawDivider(g, cBeh.X + 14f, cBeh.Y + 76f, cBeh.Width - 28f, a);
-            DrawToggleRow(g, "tog:startup", cBeh.X + 14f, cBeh.Y + 82f, cBeh.Width - 28f,
+            DrawDivider(g, cBeh.X + 14f, cBeh.Y + 67f, cBeh.Width - 28f, a);
+            DrawToggleRow(g, "tog:startup", cBeh.X + 14f, cBeh.Y + 70f, cBeh.Width - 28f,
                 Lang.T("opt.startup"), Lang.T("opt.startup.sub"), _togStartup, a);
+            DrawDivider(g, cBeh.X + 14f, cBeh.Y + 108f, cBeh.Width - 28f, a);
+            DrawToggleRow(g, "tog:pausezero", cBeh.X + 14f, cBeh.Y + 111f, cBeh.Width - 28f,
+                Lang.T("opt.pausezero"), Lang.T("opt.pausezero.sub"), _togPauseZero, a);
 
             // Language + Reload
-            RectangleF cLang = new RectangleF(body.X, cBeh.Bottom + gap, body.Width, 82f);
+            RectangleF cLang = new RectangleF(body.X, cBeh.Bottom + gap, body.Width, 74f);
             LiquidGlass.DrawBentoCard(g, cLang, 12f, a);
-            DrawSectionTitle(g, Lang.T("sec.language"), cLang.X + 14f, cLang.Y + 11f, a);
-            DrawPill(g, "lang:de", new RectangleF(cLang.X + 14f, cLang.Y + 36f, 100f, 30f), Lang.T("lang.de"), _settings.Language == "de", false, a, "de");
-            DrawPill(g, "lang:en", new RectangleF(cLang.X + 120f, cLang.Y + 36f, 100f, 30f), Lang.T("lang.en"), _settings.Language == "en", false, a, "en");
-            DrawPill(g, "btn:reload", new RectangleF(cLang.Right - 146f, cLang.Y + 36f, 132f, 30f), Lang.T("btn.reload"), false, false, a, null);
+            DrawSectionTitle(g, Lang.T("sec.language"), cLang.X + 14f, cLang.Y + 10f, a);
+            DrawPill(g, "lang:de", new RectangleF(cLang.X + 14f, cLang.Y + 32f, 100f, 30f), Lang.T("lang.de"), _settings.Language == "de", false, a, "de");
+            DrawPill(g, "lang:en", new RectangleF(cLang.X + 120f, cLang.Y + 32f, 100f, 30f), Lang.T("lang.en"), _settings.Language == "en", false, a, "en");
+            DrawPill(g, "btn:reload", new RectangleF(cLang.Right - 146f, cLang.Y + 32f, 132f, 30f), Lang.T("btn.reload"), false, false, a, null);
 
             Gfx.DrawCrispText(g, Lang.T("tip.dock"), _fSub, Color.FromArgb((int)(130 * a), 166, 174, 186), body.X + 2f, body.Bottom - 16f, _dpi);
         }

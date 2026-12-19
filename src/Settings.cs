@@ -38,6 +38,7 @@ namespace SpotifyVolumeKnob
         public HoldKind MainHold { get; set; }
         public int StepPercent { get; set; }
         public bool MouseWheelEnabled { get; set; }
+        public bool PauseAtZero { get; set; }
         public bool ShowOsd { get; set; }
         public bool ShowTrackInfo { get; set; }
         public bool ShowOnTrackChange { get; set; }
@@ -60,6 +61,7 @@ namespace SpotifyVolumeKnob
             MainHold = HoldKind.Ctrl;
             StepPercent = 5;
             MouseWheelEnabled = false;
+            PauseAtZero = false;
             ShowOsd = true;
             ShowTrackInfo = true;
             ShowOnTrackChange = true;
@@ -153,6 +155,9 @@ namespace SpotifyVolumeKnob
                             break;
                         case "mousewheelenabled":
                             if (bool.TryParse(val, out bv)) s.MouseWheelEnabled = bv;
+                            break;
+                        case "pauseatzero":
+                            if (bool.TryParse(val, out bv)) s.PauseAtZero = bv;
                             break;
                         case "showosd":
                             if (bool.TryParse(val, out bv)) s.ShowOsd = bv;
@@ -256,6 +261,7 @@ namespace SpotifyVolumeKnob
                 sb.AppendLine("MainHold=" + MainHold.ToString());
                 sb.AppendLine("StepPercent=" + StepPercent.ToString());
                 sb.AppendLine("MouseWheelEnabled=" + MouseWheelEnabled.ToString());
+                sb.AppendLine("PauseAtZero=" + PauseAtZero.ToString());
                 sb.AppendLine("ShowOsd=" + ShowOsd.ToString());
                 sb.AppendLine("ShowTrackInfo=" + ShowTrackInfo.ToString());
                 sb.AppendLine("ShowOnTrackChange=" + ShowOnTrackChange.ToString());
