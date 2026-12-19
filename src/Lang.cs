@@ -53,7 +53,7 @@ namespace SpotifyVolumeKnob
         {
             Add("app.title", "Spotify Volume Knob", "Spotify Volume Knob");
             Add("app.short", "Volume Knob", "Volume Knob");
-            Add("tag.version", "v2.7", "v2.7");
+            Add("tag.version", "v2.8", "v2.8");
             Add("tag.portable", "Portable", "Portable");
             Add("tab.general", "General", "Allgemein");
             Add("tab.appearance", "Appearance", "Aussehen");
@@ -193,6 +193,22 @@ namespace SpotifyVolumeKnob
 
             Add("lang.de", "Deutsch", "Deutsch");
             Add("lang.en", "English", "English");
+
+            Add("upd.title", "Update v{0}", "Update v{0}");
+            Add("upd.sub", "Download & install", "Laden & installieren");
+            Add("upd.downloading", "Downloading… {0}%", "Lädt… {0}%");
+            Add("upd.installing", "Installing…", "Installiert…");
+            Add("upd.retry", "Tap to retry", "Erneut versuchen");
+            Add("upd.err.short", "Update failed", "Update-Fehler");
+            Add("upd.check", "Check for updates", "Nach Updates suchen");
+            Add("upd.tray.update", "Update available (v{0}) — Install", "Update verfügbar (v{0}) — Installieren");
+            Add("upd.found", "Update v{0} available. Open settings to install.", "Update v{0} verfügbar. In den Einstellungen installieren.");
+            Add("upd.uptodate", "Already on the latest version (v{0}).", "Du nutzt bereits die neueste Version (v{0}).");
+            Add("upd.checkfail", "Update check failed.", "Update-Suche fehlgeschlagen.");
+            Add("upd.dlfail", "Download failed.", "Download fehlgeschlagen.");
+            Add("upd.verifyfail", "File check failed.", "Dateiprüfung fehlgeschlagen.");
+            Add("upd.writefail", "No write access.", "Kein Schreibzugriff.");
+            Add("upd.updated", "Updated to v{0}.", "Auf v{0} aktualisiert.");
         }
 
         public static string ActionName(ActionKind a)

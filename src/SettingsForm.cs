@@ -57,6 +57,7 @@ namespace SpotifyVolumeKnob
         private readonly InputEngine _input;
         private readonly VolumeOsdForm _osd;
         private readonly BackdropCapture _backdrop;
+        private readonly AppUpdater _updater;
         private readonly Action _onChanged;
         private readonly float _dpi;
 
@@ -151,11 +152,17 @@ namespace SpotifyVolumeKnob
         }
 
         internal SettingsForm(AppSettings settings, InputEngine input, VolumeOsdForm osd, BackdropCapture sharedBackdrop, Action onChanged, float dpiScale)
+            : this(settings, input, osd, sharedBackdrop, null, onChanged, dpiScale)
+        {
+        }
+
+        internal SettingsForm(AppSettings settings, InputEngine input, VolumeOsdForm osd, BackdropCapture sharedBackdrop, AppUpdater updater, Action onChanged, float dpiScale)
         {
             _settings = settings;
             _input = input;
             _osd = osd;
             _backdrop = sharedBackdrop;
+            _updater = updater;
             _onChanged = onChanged;
             _dpi = dpiScale <= 0f ? 1f : dpiScale;
 
@@ -199,7 +206,16 @@ namespace SpotifyVolumeKnob
             BuildShadowCache();
 
             _input.RecordingFinished += OnRecordingFinished;
+            if (_updater != null) _updater.StateChanged += OnUpdaterStateChanged;
             _pacer = new FramePacer(this, 120, OnTick);
+        }
+
+        private void OnUpdaterStateChanged()
+        {
+            if (Visible && !_closing && !_draggingWin)
+            {
+                RenderLayered(false);
+            }
         }
 
         protected override CreateParams CreateParams
@@ -760,6 +776,18 @@ namespace SpotifyVolumeKnob
             if (id.StartsWith("chip:edit:")) { KeyBinding b = (KeyBinding)hit.Tag; BeginRecording(b.Action, b); return; }
             if (id.StartsWith("chip:add:")) { BeginRecording((ActionKind)hit.Tag, null); return; }
             if (id == "btn:resetctl") { _settings.Bindings = Bindings.CreateDefaults(); _settings.Save(); NotifyChanged(); ShowStatus(Lang.T("ctl.restored")); StartLoop(); return; }
+            if (id == "btn:update" && _updater != null)
+            {
+                if (_updater.Status == UpdateStatus.Available || (_updater.Status == UpdateStatus.Error && _updater.Available != null))
+                {
+                    _updater.StartDownloadAndInstall();
+                }
+                else if (_updater.Status == UpdateStatus.Error)
+                {
+                    _updater.CheckNow(true);
+                }
+                return;
+            }
         }
 
         private void BeginRecording(ActionKind action, KeyBinding replaceTarget)
@@ -993,6 +1021,7 @@ namespace SpotifyVolumeKnob
 
             // Live Spotify Mini Now-Playing Card pinned at bottom of rail
             RectangleF mini = new RectangleF(rail.X + 12f, rail.Bottom - 74f, rail.Width - 24f, 60f);
+            DrawSidebarUpdateCard(g, new RectangleF(rail.X + 12f, mini.Y - 58f, rail.Width - 24f, 48f));
             LiquidGlass.DrawBentoCard(g, mini, 10f, 1f);
 
             RectangleF covR = new RectangleF(mini.X + 8f, mini.Y + 8f, 44f, 44f);
@@ -1037,6 +1066,83 @@ namespace SpotifyVolumeKnob
                 string sub = _liveMuted ? Lang.T("osd.muted")
                            : (_liveVolPct >= 0 ? (_liveVolPct + "%") : Lang.T("status.idle"));
                 Gfx.DrawCrispText(g, sub, _fMiniSub, Color.FromArgb(164, 170, 182), new RectangleF(tx + 10f, mini.Y + 30.5f, tw - 10f, 16f), _dpi, clip);
+            }
+        }
+
+        private void DrawSidebarUpdateCard(Graphics g, RectangleF r)
+        {
+            if (_updater == null) return;
+            UpdateStatus st = _updater.Status;
+            if (st == UpdateStatus.Idle || st == UpdateStatus.Checking) return;
+
+            bool isErr = (st == UpdateStatus.Error);
+            bool isBusy = (st == UpdateStatus.Downloading || st == UpdateStatus.Installing);
+            bool hovered = (_hoveredId == "btn:update" && !isBusy);
+            Color baseCol = isErr ? Color.FromArgb(255, 228, 92, 92) : _accentShown;
+
+            if (!isBusy)
+            {
+                _hits.Add(new HitItem("btn:update", r, null));
+            }
+
+            using (GraphicsPath rp = Gfx.RoundRect(r, 10f))
+            using (SolidBrush bg = new SolidBrush(Color.FromArgb(hovered ? 48 : 30, baseCol.R, baseCol.G, baseCol.B)))
+            using (Pen rim = new Pen(Color.FromArgb(hovered ? 150 : 104, baseCol.R, baseCol.G, baseCol.B), 1f))
+            {
+                g.FillPath(bg, rp);
+                g.DrawPath(rim, rp);
+            }
+
+            // Minimal downward arrow icon left
+            float ix = r.X + 16f;
+            float iy = r.Y + 15f;
+            using (Pen ip = new Pen(baseCol, 1.8f))
+            {
+                ip.StartCap = LineCap.Round; ip.EndCap = LineCap.Round; ip.LineJoin = LineJoin.Round;
+                g.DrawLine(ip, ix, iy, ix, iy + 11f);
+                g.DrawLine(ip, ix - 4f, iy + 7f, ix, iy + 11f);
+                g.DrawLine(ip, ix + 4f, iy + 7f, ix, iy + 11f);
+                g.DrawLine(ip, ix - 4.5f, iy + 14.5f, ix + 4.5f, iy + 14.5f);
+            }
+
+            string ver = (_updater.Available != null) ? _updater.Available.VersionText : "";
+            string title = isErr ? Lang.T("upd.err.short")
+                         : (st == UpdateStatus.Installing ? Lang.T("upd.installing")
+                         : (st == UpdateStatus.Downloading ? Lang.F("upd.downloading", _updater.ProgressPercent)
+                         : Lang.F("upd.title", ver)));
+            string sub = isErr ? Lang.T("upd.retry")
+                       : (isBusy ? (ver.Length > 0 ? ("v" + ver) : "") : Lang.T("upd.sub"));
+
+            float tx = r.X + 30f;
+            float tw = r.Right - 8f - tx;
+            using (StringFormat clip = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                clip.Trimming = StringTrimming.EllipsisCharacter;
+                Gfx.DrawCrispText(g, title, _fMiniTitle, Color.FromArgb(244, 246, 249), new RectangleF(tx, isBusy ? (r.Y + 7f) : (r.Y + 8f), tw, 17f), _dpi, clip);
+                if (!string.IsNullOrEmpty(sub))
+                {
+                    Gfx.DrawCrispText(g, sub, _fMiniSub, Color.FromArgb(190, 198, 210), new RectangleF(tx, isBusy ? (r.Y + 23f) : (r.Y + 25f), tw, 15f), _dpi, clip);
+                }
+            }
+
+            if (isBusy)
+            {
+                RectangleF barBg = new RectangleF(r.X + 10f, r.Bottom - 6f, r.Width - 20f, 3f);
+                float frac = st == UpdateStatus.Installing ? 1f : Gfx.Clamp01(_updater.ProgressPercent / 100f);
+                using (GraphicsPath bp = Gfx.RoundRect(barBg, 1.5f))
+                using (SolidBrush bb = new SolidBrush(Color.FromArgb(46, 255, 255, 255)))
+                {
+                    g.FillPath(bb, bp);
+                }
+                if (frac > 0.02f)
+                {
+                    RectangleF barFill = new RectangleF(barBg.X, barBg.Y, Math.Max(3f, barBg.Width * frac), barBg.Height);
+                    using (GraphicsPath fp = Gfx.RoundRect(barFill, 1.5f))
+                    using (SolidBrush fb = new SolidBrush(baseCol))
+                    {
+                        g.FillPath(fb, fp);
+                    }
+                }
             }
         }
 
@@ -1659,6 +1765,7 @@ namespace SpotifyVolumeKnob
             if (disposing)
             {
                 _input.RecordingFinished -= OnRecordingFinished;
+                if (_updater != null) _updater.StateChanged -= OnUpdaterStateChanged;
                 _pacer.Dispose();
                 _surface.Dispose();
                 if (_shadowCache != null) _shadowCache.Dispose();

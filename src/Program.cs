@@ -11,12 +11,31 @@ namespace SpotifyVolumeKnob
         private static Mutex _singleInstanceMutex;
 
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
             Native.SetProcessDPIAware();
 
+            bool justUpdated = false;
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (string.Equals(args[i], "--updated", StringComparison.OrdinalIgnoreCase))
+                    {
+                        justUpdated = true;
+                        break;
+                    }
+                }
+            }
+
+            AppUpdater.CleanupOldBackups();
+
             bool createdNew = false;
             _singleInstanceMutex = new Mutex(true, "Global\\SpotifyVolumeKnob_SingleInstance_Mutex", out createdNew);
+            if (!createdNew && justUpdated)
+            {
+                try { createdNew = _singleInstanceMutex.WaitOne(3500); } catch { createdNew = false; }
+            }
             if (!createdNew)
             {
                 return;
@@ -26,14 +45,23 @@ namespace SpotifyVolumeKnob
             Application.SetCompatibleTextRenderingDefault(false);
 
             float dpi = DetectDpiScale();
-            using (TrayAppContext ctx = new TrayAppContext(dpi))
+            using (TrayAppContext ctx = new TrayAppContext(dpi, justUpdated))
             {
                 Application.Run(ctx);
             }
 
-            try { _singleInstanceMutex.ReleaseMutex(); } catch { }
-            try { _singleInstanceMutex.Dispose(); } catch { }
+            ReleaseSingleInstanceMutex();
             Environment.Exit(0);
+        }
+
+        internal static void ReleaseSingleInstanceMutex()
+        {
+            if (_singleInstanceMutex != null)
+            {
+                try { _singleInstanceMutex.ReleaseMutex(); } catch { }
+                try { _singleInstanceMutex.Dispose(); } catch { }
+                _singleInstanceMutex = null;
+            }
         }
 
         private static float DetectDpiScale()
@@ -62,6 +90,7 @@ namespace SpotifyVolumeKnob
         private readonly VolumeOsdForm _osd;
         private readonly SpotifyTrackMonitor _trackMonitor;
         private readonly AlbumArtProvider _albumArt;
+        private readonly AppUpdater _updater;
         private readonly NotifyIcon _trayIcon;
         private readonly DarkMenuRenderer _menuRenderer;
         private Icon _customIcon;
@@ -73,11 +102,13 @@ namespace SpotifyVolumeKnob
         private ToolStripMenuItem _moveOverlayItem;
         private ToolStripMenuItem _previewItem;
         private ToolStripMenuItem _reloadHooksItem;
+        private ToolStripMenuItem _checkUpdatesItem;
+        private ToolStripMenuItem _updateAvailableItem;
         private ToolStripMenuItem _osdItem;
         private ToolStripMenuItem _startupItem;
         private ToolStripMenuItem _exitItem;
 
-        public TrayAppContext(float dpi)
+        public TrayAppContext(float dpi, bool justUpdated)
         {
             _dpi = dpi;
             _settings = AppSettings.Load(dpi);
@@ -96,6 +127,21 @@ namespace SpotifyVolumeKnob
 
             _albumArt = new AlbumArtProvider(_uiInvoker);
             _albumArt.ArtLoaded += OnAlbumArtLoaded;
+
+            _updater = new AppUpdater(_uiInvoker);
+            _updater.StateChanged += RefreshTrayUi;
+            _updater.UpdateFound += delegate(UpdateInfo info)
+            {
+                _trayIcon.ShowBalloonTip(4000, Lang.T("app.title"), Lang.F("upd.found", info.VersionText), ToolTipIcon.Info);
+            };
+            _updater.ManualCheckCompleted += delegate(bool found, string msg)
+            {
+                if (!found)
+                {
+                    _trayIcon.ShowBalloonTip(3000, Lang.T("app.title"), msg, ToolTipIcon.Info);
+                }
+            };
+            _updater.ReadyToRestart += OnUpdaterRestart;
 
             _trackMonitor = new SpotifyTrackMonitor();
             _trackMonitor.TrackChanged += OnTrackChanged;
@@ -126,11 +172,24 @@ namespace SpotifyVolumeKnob
             RefreshTrayUi();
 
             string hk = Lang.HoldName(_settings.MainHold, _settings.MainHold);
-            _trayIcon.ShowBalloonTip(
-                2600,
-                Lang.T("app.title"),
-                Lang.F("balloon", hk),
-                ToolTipIcon.None);
+            if (justUpdated)
+            {
+                _trayIcon.ShowBalloonTip(
+                    3200,
+                    Lang.T("app.title"),
+                    Lang.F("upd.updated", AppUpdater.CurrentVersionText),
+                    ToolTipIcon.Info);
+            }
+            else
+            {
+                _trayIcon.ShowBalloonTip(
+                    2600,
+                    Lang.T("app.title"),
+                    Lang.F("balloon", hk),
+                    ToolTipIcon.None);
+            }
+
+            _updater.StartSchedule(!justUpdated);
 
             _startupTrimTimer = new System.Windows.Forms.Timer();
             _startupTrimTimer.Interval = 2200;
@@ -265,11 +324,34 @@ namespace SpotifyVolumeKnob
             }
         }
 
+        private void OnUpdaterRestart(string targetExe)
+        {
+            try { _trayIcon.Visible = false; } catch { }
+            try { _input.Dispose(); } catch { }
+            try { _trackMonitor.Dispose(); } catch { }
+            try { _albumArt.Dispose(); } catch { }
+            try { _updater.Dispose(); } catch { }
+            Program.ReleaseSingleInstanceMutex();
+
+            try
+            {
+                System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo();
+                psi.FileName = targetExe;
+                psi.Arguments = "--updated";
+                psi.WorkingDirectory = System.IO.Path.GetDirectoryName(targetExe);
+                psi.UseShellExecute = true;
+                System.Diagnostics.Process.Start(psi);
+            }
+            catch { }
+
+            Environment.Exit(0);
+        }
+
         private void EnsureSettingsForm()
         {
             if (_settingsForm == null || _settingsForm.IsDisposed)
             {
-                _settingsForm = new SettingsForm(_settings, _input, _osd, _sharedBackdrop, OnSettingsChanged, _dpi);
+                _settingsForm = new SettingsForm(_settings, _input, _osd, _sharedBackdrop, _updater, OnSettingsChanged, _dpi);
                 _settingsForm.HiddenIdle += OnWindowHiddenIdle;
                 if (_trackMonitor.Current.HasTrack)
                 {
@@ -343,6 +425,16 @@ namespace SpotifyVolumeKnob
             };
             menu.Items.Add(_reloadHooksItem);
 
+            _checkUpdatesItem = new ToolStripMenuItem();
+            _checkUpdatesItem.Click += delegate { _updater.CheckNow(true); };
+            menu.Items.Add(_checkUpdatesItem);
+
+            _updateAvailableItem = new ToolStripMenuItem();
+            _updateAvailableItem.Font = new Font("Segoe UI Semibold", 9.0f, FontStyle.Regular);
+            _updateAvailableItem.Visible = false;
+            _updateAvailableItem.Click += delegate { _updater.StartDownloadAndInstall(); };
+            menu.Items.Add(_updateAvailableItem);
+
             menu.Items.Add(new ToolStripSeparator());
 
             _osdItem = new ToolStripMenuItem();
@@ -385,6 +477,14 @@ namespace SpotifyVolumeKnob
             _moveOverlayItem.Text = Lang.T("tray.move");
             _previewItem.Text = Lang.T("tray.preview");
             _reloadHooksItem.Text = Lang.T("tray.reload");
+            _checkUpdatesItem.Text = Lang.T("upd.check");
+            bool showUpd = (_updater != null && _updater.Available != null &&
+                (_updater.Status == UpdateStatus.Available || _updater.Status == UpdateStatus.Error));
+            _updateAvailableItem.Visible = showUpd;
+            if (showUpd)
+            {
+                _updateAvailableItem.Text = Lang.F("upd.tray.update", _updater.Available.VersionText);
+            }
             _osdItem.Text = Lang.T("tray.osd");
             _osdItem.Checked = _settings.ShowOsd;
             _startupItem.Text = Lang.T("tray.startup");
@@ -441,6 +541,7 @@ namespace SpotifyVolumeKnob
                     _startupTrimTimer.Dispose();
                     _startupTrimTimer = null;
                 }
+                _updater.Dispose();
                 _albumArt.Dispose();
                 _trackMonitor.Dispose();
                 _input.Dispose();
