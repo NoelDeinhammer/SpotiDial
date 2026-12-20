@@ -22,9 +22,9 @@ namespace SpotifyVolumeKnob
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_TOPMOST = 0x00000008;
 
-        private const float WinW = 700f;
-        private const float WinH = 596f;
-        private const float RailW = 180f;
+        private const float WinW = 876f;
+        private const float WinH = 672f;
+        private const float RailW = 226f;
         private new const float Margin = 24f;
         private const float Radius = 18f;
 
@@ -53,6 +53,31 @@ namespace SpotifyVolumeKnob
             }
         }
 
+        private sealed class SpringVal
+        {
+            public float Pos;
+            public float Vel;
+            public float Target;
+        }
+
+        private sealed class SegState
+        {
+            public float Pos;
+            public float Vel;
+            public float Target;
+            public float Alpha;
+            public bool TargetVisible;
+        }
+
+        private sealed class ClickPulse
+        {
+            public string Id;
+            public float NormX;
+            public float NormY;
+            public float Progress;
+            public bool UseAccent;
+        }
+
         private readonly AppSettings _settings;
         private readonly InputEngine _input;
         private readonly VolumeOsdForm _osd;
@@ -64,6 +89,8 @@ namespace SpotifyVolumeKnob
         private readonly FramePacer _pacer;
         private readonly Stopwatch _clock;
         private readonly LayeredSurface _surface;
+        private readonly DragLayerCache _dragCache = new DragLayerCache();
+        private IntPtr _dragClipRgn = IntPtr.Zero;
         private Bitmap _shadowCache;
         private double _lastTickMs;
         private double _lastDragRenderMs;
@@ -73,6 +100,7 @@ namespace SpotifyVolumeKnob
         private bool _draggingWin;
         private Point _dragStartMouse;
         private Point _dragStartWin;
+        private Point _lastDragMouse;
 
         // Live state snapshot for sidebar Now-Playing mini-card
         private TrackInfo _track;
@@ -92,12 +120,14 @@ namespace SpotifyVolumeKnob
 
         private float _togWheel;
         private float _togStartup;
+        private bool _startupEnabledCached;
         private float _togPauseZero;
         private float _togCustomPresets;
         private float _togOsd;
         private float _togAlwaysShow;
         private float _togTrack;
         private float _togTrackPop;
+        private float _togExtraControls;
 
         // Interactive sliders & mini-screen
         private string _activeDrag;
@@ -120,31 +150,64 @@ namespace SpotifyVolumeKnob
         private string _editingNumId;
         private string _editingNumBuf;
 
-        // Hit testing
+        // Temporary tabs: 4 = Changelog (from clicking version), 5 = What's new (while updating)
+        private List<ChangelogEntry> _changelogEntries;
+        private bool _changelogRemoteStarted;
+        private ChangelogEntry _whatsNewEntry;
+        private float _shownUpdatePct;
+        private float _clScrollY;
+        private float _clScrollTarget;
+        private float _clMaxScroll;
+        private string _clLastLang;
+
+        // Hit testing & micro-animations
         private readonly List<HitItem> _hits = new List<HitItem>();
         private string _hoveredId;
+        private string _pressedId;
         private RectangleF _closeRect;
         private RectangleF _previewBtnRect;
+        private readonly Dictionary<string, float> _hoverAnim = new Dictionary<string, float>();
+        private readonly Dictionary<string, SpringVal> _hoverSpring = new Dictionary<string, SpringVal>();
+        private readonly Dictionary<string, float> _pressAnim = new Dictionary<string, float>();
+        private readonly Dictionary<string, float> _clickKick = new Dictionary<string, float>();
+        private readonly Dictionary<string, float> _flashAnim = new Dictionary<string, float>();
+        private readonly Dictionary<string, SpringVal> _nudgeAnim = new Dictionary<string, SpringVal>();
+        private readonly Dictionary<string, SegState> _segStates = new Dictionary<string, SegState>();
+        private readonly List<ClickPulse> _pulses = new List<ClickPulse>();
+        private readonly List<string> _animKeyBuf = new List<string>();
+        private float _eyeBlink;
+        private bool _miniPillInit;
+        private float _miniPillX;
+        private float _miniPillY;
+        private string _tooltipText;
+        private PointF _tooltipAnchor;
+        private float _tooltipAnim;
 
-        // Crisp physical-pixel Segoe UI Variable fonts
-        private readonly Font _fBrand;
-        private readonly Font _fPageTitle;
-        private readonly Font _fPageSub;
-        private readonly Font _fBadge;
-        private readonly Font _fNav;
-        private readonly Font _fSection;
-        private readonly Font _fLabel;
-        private readonly Font _fSub;
-        private readonly Font _fPill;
-        private readonly Font _fChip;
-        private readonly Font _fMiniTitle;
-        private readonly Font _fMiniSub;
+        // Crisp physical-pixel embedded fonts (rebuilt live when switching font family)
+        private Font _fBrand;
+        private Font _fPageTitle;
+        private Font _fBadge;
+        private Font _fNav;
+        private Font _fSection;
+        private Font _fLabel;
+        private Font _fSub;
+        private Font _fPill;
+        private Font _fPillSel;
+        private Font _fChip;
+        private Font _fMiniTitle;
+        private Font _fMiniSub;
+        private Font _fPrevSpace;
+        private Font _fPrevDoto;
+        private Font _fPrevOxanium;
+        private Font _fPrevUnbounded;
+        private AppFont _fontBuiltFamily = (AppFont)(-1);
 
         public event Action HiddenIdle;
 
         internal void ReleaseIdleResources()
         {
             _surface.Release();
+            _dragCache.Release();
             if (_shadowCache != null)
             {
                 _shadowCache.Dispose();
@@ -186,27 +249,17 @@ namespace SpotifyVolumeKnob
             _currentHue = RgbToHue(settings.Accent);
 
             _togWheel = settings.MouseWheelEnabled ? 1f : 0f;
-            _togStartup = AppSettings.IsStartupEnabled() ? 1f : 0f;
+            _startupEnabledCached = AppSettings.IsStartupEnabled();
+            _togStartup = _startupEnabledCached ? 1f : 0f;
             _togPauseZero = settings.PauseAtZero ? 1f : 0f;
             _togCustomPresets = settings.CustomPresetsEnabled ? 1f : 0f;
             _togOsd = settings.ShowOsd ? 1f : 0f;
             _togAlwaysShow = settings.AlwaysShowOverlay ? 1f : 0f;
             _togTrack = settings.ShowTrackInfo ? 1f : 0f;
             _togTrackPop = settings.ShowOnTrackChange ? 1f : 0f;
+            _togExtraControls = settings.ShowExtraControls ? 1f : 0f;
 
-            // Exact Windows native fonts rendered with Win32 GDI CLEARTYPE_NATURAL_QUALITY
-            _fBrand = Gfx.UiFont(13f, true, false, _dpi);
-            _fPageTitle = Gfx.UiFont(19f, true, true, _dpi);
-            _fPageSub = Gfx.UiFont(12f, false, false, _dpi);
-            _fBadge = Gfx.UiFont(10f, true, false, _dpi);
-            _fNav = Gfx.UiFont(13f, false, false, _dpi);
-            _fSection = Gfx.UiFontBold(11f, _dpi);
-            _fLabel = Gfx.UiFont(13f, true, false, _dpi);
-            _fSub = Gfx.UiFont(11f, false, false, _dpi);
-            _fPill = Gfx.UiFont(12f, false, false, _dpi);
-            _fChip = Gfx.UiFont(11f, false, false, _dpi);
-            _fMiniTitle = Gfx.UiFont(12f, true, false, _dpi);
-            _fMiniSub = Gfx.UiFont(11f, false, false, _dpi);
+            RebuildFonts();
 
             _closeRect = new RectangleF(Margin + WinW - 44f, Margin + 16f, 28f, 28f);
             _previewBtnRect = new RectangleF(Margin + WinW - 78f, Margin + 16f, 28f, 28f);
@@ -216,7 +269,97 @@ namespace SpotifyVolumeKnob
 
             _input.RecordingFinished += OnRecordingFinished;
             if (_updater != null) _updater.StateChanged += OnUpdaterStateChanged;
-            _pacer = new FramePacer(this, 120, OnTick);
+            _pacer = new FramePacer(this, Native.GetPrimaryRefreshRateHz(), OnTick);
+        }
+
+        public void ShowChangelogTab()
+        {
+            EnsureChangelogEntries();
+            CommitNumberEdit();
+            _clScrollY = 0f;
+            _clScrollTarget = 0f;
+            if (_activeTab != 4)
+            {
+                _activeTab = 4;
+                _tabFade = 0f;
+                _tooltipAnim = 0f;
+                _tooltipText = null;
+            }
+            if (!Visible || _closing)
+            {
+                ShowAnimated();
+                _activeTab = 4;
+                _tabIndicator = 4f;
+                _tabFade = 0f;
+            }
+            StartLoop();
+            RenderLayered(false);
+        }
+
+        public void ShowWhatsNewTab(UpdateInfo info)
+        {
+            _whatsNewEntry = ChangelogData.CreateFromUpdate(info);
+            _shownUpdatePct = (_updater != null) ? _updater.ProgressPercent : 0f;
+            CommitNumberEdit();
+            _clScrollY = 0f;
+            _clScrollTarget = 0f;
+            if (!Visible || _closing)
+            {
+                ShowAnimated();
+            }
+            _activeTab = 5;
+            _tabFade = 0f;
+            _tooltipAnim = 0f;
+            _tooltipText = null;
+            try
+            {
+                TopMost = true;
+                BringToFront();
+                Native.SetForegroundWindow(Handle);
+                Activate();
+            }
+            catch { }
+            StartLoop();
+            RenderLayered(false);
+        }
+
+        private void EnsureChangelogEntries()
+        {
+            if (_changelogEntries == null || _clLastLang != Lang.Current)
+            {
+                _clLastLang = Lang.Current;
+                _changelogEntries = ChangelogData.GetBuiltInHistory();
+            }
+            if (!_changelogRemoteStarted)
+            {
+                _changelogRemoteStarted = true;
+                AppUpdater.FetchAllReleasesAsync(delegate(List<ChangelogEntry> remote)
+                {
+                    if (IsDisposed || !IsHandleCreated) return;
+                    try
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            if (IsDisposed || remote == null || remote.Count == 0) return;
+                            _changelogEntries = ChangelogData.MergeWithRemote(ChangelogData.GetBuiltInHistory(), remote);
+                            if (Visible && _activeTab == 4 && !_closing) RenderLayered(false);
+                        }));
+                    }
+                    catch { }
+                });
+            }
+        }
+
+        private static void OpenGitHubUrl(string url)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(url) || !url.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase)) return;
+                ProcessStartInfo psi = new ProcessStartInfo(url);
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+            catch { }
         }
 
         private void OnUpdaterStateChanged()
@@ -282,6 +425,7 @@ namespace SpotifyVolumeKnob
                     CommitNumberEdit();
                     e.Handled = true; e.SuppressKeyPress = true;
                     RenderLayered(false);
+                    StartLoop();
                     return;
                 }
                 if (e.KeyCode == Keys.Escape)
@@ -296,8 +440,8 @@ namespace SpotifyVolumeKnob
                     int delta = (e.KeyCode == Keys.Up ? 1 : -1) * (e.Shift ? 5 : 1);
                     StepNumberTarget(_editingNumId, delta);
                     _editingNumBuf = GetNumberTarget(_editingNumId).ToString();
+                    TriggerNudge(_editingNumId, delta > 0 ? 1f : -1f);
                     e.Handled = true; e.SuppressKeyPress = true;
-                    RenderLayered(false);
                     return;
                 }
             }
@@ -480,6 +624,21 @@ namespace SpotifyVolumeKnob
         {
             _closing = false;
             _openAnim = 0f;
+            _hoveredId = null;
+            _pressedId = null;
+            _hoverAnim.Clear();
+            _hoverSpring.Clear();
+            _pressAnim.Clear();
+            _clickKick.Clear();
+            _flashAnim.Clear();
+            _nudgeAnim.Clear();
+            _segStates.Clear();
+            _pulses.Clear();
+            _eyeBlink = 0f;
+            _miniPillInit = false;
+            _tooltipText = null;
+            _tooltipAnim = 0f;
+            Cursor = Cursors.Default;
 
             LoadInitialPosition();
             PollAudioIfNeeded(true);
@@ -488,9 +647,6 @@ namespace SpotifyVolumeKnob
             {
                 _miniCover = _osd.CloneCover();
             }
-
-            if (Visible) _backdrop.CaptureSingleExcluding(Handle, WindowCardScreenRect());
-            else _backdrop.CaptureSingle(WindowCardScreenRect());
 
             if (!Visible) Show();
             Activate();
@@ -511,9 +667,55 @@ namespace SpotifyVolumeKnob
             StartLoop();
         }
 
+        public void RebuildFonts()
+        {
+            if (_fLabel != null && _fontBuiltFamily == Gfx.ActiveFont) return;
+            DisposeFonts();
+            // Slightly larger integer-snapped sizes reduce blurriness across all 4 embedded fonts
+            _fBrand = Gfx.UiFont(14f, true, false, _dpi);
+            _fPageTitle = Gfx.UiFont(21f, true, true, _dpi);
+            _fBadge = Gfx.UiFont(11f, true, false, _dpi);
+            _fNav = Gfx.UiFont(14f, false, false, _dpi);
+            _fSection = Gfx.UiFontBold(12f, _dpi);
+            _fLabel = Gfx.UiFont(14f, true, false, _dpi);
+            _fSub = Gfx.UiFont(12f, false, false, _dpi);
+            _fPill = Gfx.UiFont(13f, false, false, _dpi);
+            _fPillSel = Gfx.UiFont(13f, true, false, _dpi);
+            _fChip = Gfx.UiFont(12f, false, false, _dpi);
+            _fMiniTitle = Gfx.UiFont(13f, true, false, _dpi);
+            _fMiniSub = Gfx.UiFont(12f, false, false, _dpi);
+            _fPrevSpace = Gfx.UiFontFor(AppFont.SpaceGrotesk, 13f, true, false, _dpi);
+            _fPrevDoto = Gfx.UiFontFor(AppFont.Doto, 16f, true, false, _dpi);
+            _fPrevOxanium = Gfx.UiFontFor(AppFont.Oxanium, 13f, true, false, _dpi);
+            _fPrevUnbounded = Gfx.UiFontFor(AppFont.Unbounded, 12.5f, true, false, _dpi);
+            _fontBuiltFamily = Gfx.ActiveFont;
+        }
+
+        private void DisposeFonts()
+        {
+            if (_fBrand != null) { _fBrand.Dispose(); _fBrand = null; }
+            if (_fPageTitle != null) { _fPageTitle.Dispose(); _fPageTitle = null; }
+            if (_fBadge != null) { _fBadge.Dispose(); _fBadge = null; }
+            if (_fNav != null) { _fNav.Dispose(); _fNav = null; }
+            if (_fSection != null) { _fSection.Dispose(); _fSection = null; }
+            if (_fLabel != null) { _fLabel.Dispose(); _fLabel = null; }
+            if (_fSub != null) { _fSub.Dispose(); _fSub = null; }
+            if (_fPill != null) { _fPill.Dispose(); _fPill = null; }
+            if (_fPillSel != null) { _fPillSel.Dispose(); _fPillSel = null; }
+            if (_fChip != null) { _fChip.Dispose(); _fChip = null; }
+            if (_fMiniTitle != null) { _fMiniTitle.Dispose(); _fMiniTitle = null; }
+            if (_fMiniSub != null) { _fMiniSub.Dispose(); _fMiniSub = null; }
+            if (_fPrevSpace != null) { _fPrevSpace.Dispose(); _fPrevSpace = null; }
+            if (_fPrevDoto != null) { _fPrevDoto.Dispose(); _fPrevDoto = null; }
+            if (_fPrevOxanium != null) { _fPrevOxanium.Dispose(); _fPrevOxanium = null; }
+            if (_fPrevUnbounded != null) { _fPrevUnbounded.Dispose(); _fPrevUnbounded = null; }
+        }
+
         public void SyncFromSettings()
         {
             _currentHue = RgbToHue(_settings.Accent);
+            _startupEnabledCached = AppSettings.IsStartupEnabled();
+            RebuildFonts();
             if (Visible)
             {
                 StartLoop();
@@ -537,6 +739,7 @@ namespace SpotifyVolumeKnob
             if (!_pacer.IsRunning)
             {
                 _lastTickMs = _clock.Elapsed.TotalMilliseconds;
+                _pacer.SetTargetFps(_draggingWin ? _pacer.MaxFps : Math.Min(120, _pacer.MaxFps));
                 _pacer.Start();
             }
         }
@@ -556,7 +759,20 @@ namespace SpotifyVolumeKnob
 
         private void OnTick()
         {
-            if (_draggingWin) return;
+            if (_draggingWin)
+            {
+                _pacer.SetTargetFps(_pacer.MaxFps);
+                Point cur = Control.MousePosition;
+                if (cur != _lastDragMouse)
+                {
+                    _lastDragMouse = cur;
+                    _winX = _dragStartWin.X + (cur.X - _dragStartMouse.X);
+                    _winY = _dragStartWin.Y + (cur.Y - _dragStartMouse.Y);
+                    int m = (int)Math.Round(Margin * _dpi);
+                    Native.MoveWindowFast(Handle, new Point(_winX - m, _winY - m));
+                }
+                return;
+            }
 
             double now = _clock.Elapsed.TotalMilliseconds;
             float dt = (float)Math.Min(0.05, Math.Max(0.0005, (now - _lastTickMs) / 1000.0));
@@ -586,12 +802,13 @@ namespace SpotifyVolumeKnob
                 if (_openAnim < 1f) stillAnimating = true;
             }
 
-            if (Math.Abs(_tabIndicator - _activeTab) > 0.0015f)
+            float targetTabSlot = (_activeTab >= 4) ? 4f : _activeTab;
+            if (Math.Abs(_tabIndicator - targetTabSlot) > 0.0015f)
             {
-                _tabIndicator = Gfx.Approach(_tabIndicator, _activeTab, dt, 20f);
+                _tabIndicator = Gfx.Approach(_tabIndicator, targetTabSlot, dt, 20f);
                 stillAnimating = true;
             }
-            else _tabIndicator = _activeTab;
+            else _tabIndicator = targetTabSlot;
 
             if (_tabFade < 0.999f)
             {
@@ -601,13 +818,14 @@ namespace SpotifyVolumeKnob
             else _tabFade = 1f;
 
             float targetWheel = _settings.MouseWheelEnabled ? 1f : 0f;
-            float targetStartup = AppSettings.IsStartupEnabled() ? 1f : 0f;
+            float targetStartup = _startupEnabledCached ? 1f : 0f;
             float targetPauseZero = _settings.PauseAtZero ? 1f : 0f;
             float targetCustomPresets = _settings.CustomPresetsEnabled ? 1f : 0f;
             float targetOsd = _settings.ShowOsd ? 1f : 0f;
             float targetAlwaysShow = _settings.AlwaysShowOverlay ? 1f : 0f;
             float targetTrack = _settings.ShowTrackInfo ? 1f : 0f;
             float targetTrackPop = _settings.ShowOnTrackChange ? 1f : 0f;
+            float targetExtraControls = _settings.ShowExtraControls ? 1f : 0f;
 
             if (Math.Abs(_togWheel - targetWheel) > 0.0015f) { _togWheel = Gfx.Approach(_togWheel, targetWheel, dt, 22f); stillAnimating = true; } else _togWheel = targetWheel;
             if (Math.Abs(_togStartup - targetStartup) > 0.0015f) { _togStartup = Gfx.Approach(_togStartup, targetStartup, dt, 22f); stillAnimating = true; } else _togStartup = targetStartup;
@@ -617,6 +835,7 @@ namespace SpotifyVolumeKnob
             if (Math.Abs(_togAlwaysShow - targetAlwaysShow) > 0.0015f) { _togAlwaysShow = Gfx.Approach(_togAlwaysShow, targetAlwaysShow, dt, 22f); stillAnimating = true; } else _togAlwaysShow = targetAlwaysShow;
             if (Math.Abs(_togTrack - targetTrack) > 0.0015f) { _togTrack = Gfx.Approach(_togTrack, targetTrack, dt, 22f); stillAnimating = true; } else _togTrack = targetTrack;
             if (Math.Abs(_togTrackPop - targetTrackPop) > 0.0015f) { _togTrackPop = Gfx.Approach(_togTrackPop, targetTrackPop, dt, 22f); stillAnimating = true; } else _togTrackPop = targetTrackPop;
+            if (Math.Abs(_togExtraControls - targetExtraControls) > 0.0015f) { _togExtraControls = Gfx.Approach(_togExtraControls, targetExtraControls, dt, 22f); stillAnimating = true; } else _togExtraControls = targetExtraControls;
 
             if (Math.Abs(_scrollY - _scrollTarget) > 0.15f)
             {
@@ -625,11 +844,29 @@ namespace SpotifyVolumeKnob
             }
             else _scrollY = _scrollTarget;
 
-            Color targetAccent = EffectiveUiAccent();
-            if (ColorDist(_accentShown, targetAccent) > 2)
+            if (Math.Abs(_clScrollY - _clScrollTarget) > 0.15f)
             {
-                _accentShown = Gfx.Lerp(_accentShown, targetAccent, 1f - (float)Math.Exp(-dt * 16f));
+                _clScrollY = Gfx.Approach(_clScrollY, _clScrollTarget, dt, 20f);
                 stillAnimating = true;
+            }
+            else _clScrollY = _clScrollTarget;
+
+            if (_activeTab == 5 && _updater != null)
+            {
+                float targetPct = (_updater.Status == UpdateStatus.Installing) ? 100f : _updater.ProgressPercent;
+                if (Math.Abs(_shownUpdatePct - targetPct) > 0.2f)
+                {
+                    _shownUpdatePct = Gfx.Approach(_shownUpdatePct, targetPct, dt, 14f);
+                    stillAnimating = true;
+                }
+                else _shownUpdatePct = targetPct;
+            }
+
+            Color targetAccent = EffectiveUiAccent();
+            if (ColorDist(_accentShown, targetAccent) > 0)
+            {
+                _accentShown = Gfx.ApproachColor(_accentShown, targetAccent, 1f - (float)Math.Exp(-dt * 16f));
+                if (ColorDist(_accentShown, targetAccent) > 0) stillAnimating = true;
             }
             else _accentShown = targetAccent;
 
@@ -640,9 +877,327 @@ namespace SpotifyVolumeKnob
                 else stillAnimating = true;
             }
 
+            if (StepMicroAnimations(dt)) stillAnimating = true;
+
             RenderLayered(false);
 
             if (!stillAnimating) _pacer.Stop();
+        }
+
+        private bool StepMicroAnimations(float dt)
+        {
+            bool active = false;
+            int subSteps = dt > 0.018f ? 2 : 1;
+            float sdt = dt / subSteps;
+
+            // 1. Smooth hover fade (monotonic 0..1 for color/opacity blending)
+            if (_hoveredId != null && !_hoverAnim.ContainsKey(_hoveredId)) _hoverAnim[_hoveredId] = 0f;
+            if (_hoverAnim.Count > 0)
+            {
+                _animKeyBuf.Clear();
+                foreach (string k in _hoverAnim.Keys) _animKeyBuf.Add(k);
+                for (int i = 0; i < _animKeyBuf.Count; i++)
+                {
+                    string k = _animKeyBuf[i];
+                    float target = (k == _hoveredId) ? 1f : 0f;
+                    float cur = _hoverAnim[k];
+                    if (Math.Abs(cur - target) > 0.002f)
+                    {
+                        cur = Gfx.Approach(cur, target, dt, 18f);
+                        _hoverAnim[k] = cur;
+                        active = true;
+                    }
+                    else if (target <= 0f) _hoverAnim.Remove(k);
+                    else _hoverAnim[k] = 1f;
+                }
+            }
+
+            // 2. Spring hover motion (rotations, pops, icon animations with crisp settle)
+            if (_hoveredId != null && !_hoverSpring.ContainsKey(_hoveredId)) _hoverSpring[_hoveredId] = new SpringVal();
+            if (_hoverSpring.Count > 0)
+            {
+                _animKeyBuf.Clear();
+                foreach (string k in _hoverSpring.Keys) _animKeyBuf.Add(k);
+                for (int i = 0; i < _animKeyBuf.Count; i++)
+                {
+                    string k = _animKeyBuf[i];
+                    SpringVal s = _hoverSpring[k];
+                    float target = (k == _hoveredId) ? 1f : 0f;
+                    if (Math.Abs(target - s.Pos) > 0.002f || Math.Abs(s.Vel) > 0.015f)
+                    {
+                        for (int st = 0; st < subSteps; st++)
+                        {
+                            float force = (target - s.Pos) * 340f;
+                            s.Vel = (s.Vel + force * sdt) * (float)Math.Exp(-21f * sdt);
+                            s.Pos += s.Vel * sdt;
+                        }
+                        active = true;
+                    }
+                    else if (target <= 0f) _hoverSpring.Remove(k);
+                    else { s.Pos = 1f; s.Vel = 0f; }
+                }
+            }
+
+            // 3. Click kick decay (guarantees crisp push-and-release even on ultra-fast taps)
+            if (_clickKick.Count > 0)
+            {
+                _animKeyBuf.Clear();
+                foreach (string k in _clickKick.Keys) _animKeyBuf.Add(k);
+                for (int i = 0; i < _animKeyBuf.Count; i++)
+                {
+                    string k = _animKeyBuf[i];
+                    float v = _clickKick[k] - dt * 6.5f;
+                    if (v > 0.001f) { _clickKick[k] = v; active = true; }
+                    else _clickKick.Remove(k);
+                }
+            }
+
+            // 4. Tactile press depression
+            if (_pressedId != null && !_pressAnim.ContainsKey(_pressedId)) _pressAnim[_pressedId] = 0f;
+            if (_pressAnim.Count > 0)
+            {
+                _animKeyBuf.Clear();
+                foreach (string k in _pressAnim.Keys) _animKeyBuf.Add(k);
+                for (int i = 0; i < _animKeyBuf.Count; i++)
+                {
+                    string k = _animKeyBuf[i];
+                    float kick;
+                    _clickKick.TryGetValue(k, out kick);
+                    float target = (k == _pressedId || kick > 0.42f) ? 1f : 0f;
+                    float cur = _pressAnim[k];
+                    if (Math.Abs(cur - target) > 0.002f)
+                    {
+                        cur = Gfx.Approach(cur, target, dt, target > cur ? 34f : 22f);
+                        _pressAnim[k] = cur;
+                        active = true;
+                    }
+                    else if (target <= 0f) _pressAnim.Remove(k);
+                    else _pressAnim[k] = 1f;
+                }
+            }
+
+            // 5. Confirmation flash decay (e.g. preset default reset, reload hotkeys)
+            if (_flashAnim.Count > 0)
+            {
+                _animKeyBuf.Clear();
+                foreach (string k in _flashAnim.Keys) _animKeyBuf.Add(k);
+                for (int i = 0; i < _animKeyBuf.Count; i++)
+                {
+                    string k = _animKeyBuf[i];
+                    float v = _flashAnim[k] - dt * 2.3f;
+                    if (v > 0.001f) { _flashAnim[k] = v; active = true; }
+                    else _flashAnim.Remove(k);
+                }
+            }
+
+            // 6. Stepper horizontal value nudge springs
+            if (_nudgeAnim.Count > 0)
+            {
+                _animKeyBuf.Clear();
+                foreach (string k in _nudgeAnim.Keys) _animKeyBuf.Add(k);
+                for (int i = 0; i < _animKeyBuf.Count; i++)
+                {
+                    string k = _animKeyBuf[i];
+                    SpringVal s = _nudgeAnim[k];
+                    if (Math.Abs(s.Pos) > 0.003f || Math.Abs(s.Vel) > 0.02f)
+                    {
+                        for (int st = 0; st < subSteps; st++)
+                        {
+                            float force = -s.Pos * 380f;
+                            s.Vel = (s.Vel + force * sdt) * (float)Math.Exp(-22f * sdt);
+                            s.Pos += s.Vel * sdt;
+                        }
+                        active = true;
+                    }
+                    else _nudgeAnim.Remove(k);
+                }
+            }
+
+            // 7. Segmented group spring-gliding selection pills
+            if (_segStates.Count > 0)
+            {
+                foreach (SegState seg in _segStates.Values)
+                {
+                    if (Math.Abs(seg.Target - seg.Pos) > 0.002f || Math.Abs(seg.Vel) > 0.015f)
+                    {
+                        for (int st = 0; st < subSteps; st++)
+                        {
+                            float force = (seg.Target - seg.Pos) * 380f;
+                            seg.Vel = (seg.Vel + force * sdt) * (float)Math.Exp(-28f * sdt);
+                            seg.Pos += seg.Vel * sdt;
+                        }
+                        active = true;
+                    }
+                    else { seg.Pos = seg.Target; seg.Vel = 0f; }
+
+                    float targetA = seg.TargetVisible ? 1f : 0f;
+                    if (Math.Abs(seg.Alpha - targetA) > 0.002f)
+                    {
+                        seg.Alpha = Gfx.Approach(seg.Alpha, targetA, dt, 20f);
+                        active = true;
+                    }
+                    else seg.Alpha = targetA;
+                }
+            }
+
+            // 8. Click ripples
+            for (int i = _pulses.Count - 1; i >= 0; i--)
+            {
+                _pulses[i].Progress += dt * 3.0f;
+                if (_pulses[i].Progress >= 1f) _pulses.RemoveAt(i);
+                else active = true;
+            }
+
+            // 9. Preview eye blink
+            if (_eyeBlink > 0f)
+            {
+                _eyeBlink = Math.Max(0f, _eyeBlink - dt * 4.4f);
+                if (_eyeBlink > 0f) active = true;
+            }
+
+            // 10. Mini-screen pill smooth glide (on snap presets / reset)
+            if (_activeTab == 2 && _miniPillInit && _activeDrag != "miniscreen")
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                Point cp = _osd.CardPosition;
+                Size cs = _osd.CardPixelSize;
+                float tx = Gfx.Clamp01((cp.X - wa.Left) / (float)Math.Max(1, wa.Width - cs.Width));
+                float ty = Gfx.Clamp01((cp.Y - wa.Top) / (float)Math.Max(1, wa.Height - cs.Height));
+                if (Math.Abs(_miniPillX - tx) > 0.0015f || Math.Abs(_miniPillY - ty) > 0.0015f)
+                {
+                    _miniPillX = Gfx.Approach(_miniPillX, tx, dt, 18f);
+                    _miniPillY = Gfx.Approach(_miniPillY, ty, dt, 18f);
+                    active = true;
+                }
+                else { _miniPillX = tx; _miniPillY = ty; }
+            }
+
+            // 11. Help "?" tooltip smooth fade & slide
+            bool wantTip = (_hoveredId != null && _hoveredId.StartsWith("help:") && !string.IsNullOrEmpty(_tooltipText));
+            float tipTgt = wantTip ? 1f : 0f;
+            if (Math.Abs(_tooltipAnim - tipTgt) > 0.002f)
+            {
+                _tooltipAnim = Gfx.Approach(_tooltipAnim, tipTgt, dt, wantTip ? 20f : 18f);
+                active = true;
+            }
+            else
+            {
+                _tooltipAnim = tipTgt;
+                if (!wantTip) _tooltipText = null;
+            }
+
+            return active;
+        }
+
+        private float HoverT(string id)
+        {
+            if (id == null) return 0f;
+            float v;
+            return _hoverAnim.TryGetValue(id, out v) ? v : 0f;
+        }
+
+        private float HoverSpring(string id)
+        {
+            if (id == null) return 0f;
+            SpringVal s;
+            return _hoverSpring.TryGetValue(id, out s) ? s.Pos : 0f;
+        }
+
+        private float PressT(string id)
+        {
+            if (id == null) return 0f;
+            float v;
+            return _pressAnim.TryGetValue(id, out v) ? v : 0f;
+        }
+
+        private float ClickKick(string id)
+        {
+            if (id == null) return 0f;
+            float v;
+            return _clickKick.TryGetValue(id, out v) ? v : 0f;
+        }
+
+        private float FlashT(string id)
+        {
+            if (id == null) return 0f;
+            float v;
+            return _flashAnim.TryGetValue(id, out v) ? v : 0f;
+        }
+
+        private float NudgeT(string id)
+        {
+            if (id == null) return 0f;
+            SpringVal s;
+            return _nudgeAnim.TryGetValue(id, out s) ? s.Pos : 0f;
+        }
+
+        private void TriggerNudge(string id, float dir)
+        {
+            SpringVal s;
+            if (!_nudgeAnim.TryGetValue(id, out s))
+            {
+                s = new SpringVal();
+                _nudgeAnim[id] = s;
+            }
+            s.Pos = Gfx.Clamp01(Math.Abs(s.Pos + dir * 0.45f)) * (dir >= 0f ? 1f : -1f);
+            s.Vel = dir * 16f;
+            StartLoop();
+        }
+
+        private void TriggerClick(string id, RectangleF rect, PointF pt, bool accentPulse)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            _pressedId = id;
+            _clickKick[id] = 1f;
+            _pressAnim[id] = Math.Max(PressT(id), 0.35f);
+
+            float nx = rect.Width > 1f ? Gfx.Clamp01((pt.X - rect.X) / rect.Width) : 0.5f;
+            float ny = rect.Height > 1f ? Gfx.Clamp01((pt.Y - rect.Y) / rect.Height) : 0.5f;
+            if (_pulses.Count >= 10) _pulses.RemoveAt(0);
+            ClickPulse p = new ClickPulse();
+            p.Id = id;
+            p.NormX = nx;
+            p.NormY = ny;
+            p.Progress = 0f;
+            p.UseAccent = accentPulse;
+            _pulses.Add(p);
+            StartLoop();
+        }
+
+        private void DrawButtonPulses(Graphics g, string id, RectangleF r, float radius, float a)
+        {
+            if (_pulses.Count == 0 || string.IsNullOrEmpty(id)) return;
+            for (int i = 0; i < _pulses.Count; i++)
+            {
+                ClickPulse p = _pulses[i];
+                if (p.Id != id) continue;
+                float eased = Gfx.EaseOutCubic(p.Progress);
+                float cx = r.X + p.NormX * r.Width;
+                float cy = r.Y + p.NormY * r.Height;
+                float maxRad = (float)Math.Sqrt(r.Width * r.Width + r.Height * r.Height) * 0.92f;
+                float rad = 4f + eased * maxRad;
+                int alpha = Gfx.Clamp((int)((1f - p.Progress) * (p.UseAccent ? 70f : 44f) * a), 0, 255);
+                if (alpha <= 1 || rad < 2f) continue;
+
+                Color col = p.UseAccent ? _accentShown : Color.White;
+                GraphicsState st = g.Save();
+                using (GraphicsPath clip = Gfx.RoundRect(r, radius))
+                {
+                    g.SetClip(clip, CombineMode.Intersect);
+                    RectangleF er = new RectangleF(cx - rad, cy - rad, rad * 2f, rad * 2f);
+                    using (GraphicsPath ep = new GraphicsPath())
+                    {
+                        ep.AddEllipse(er);
+                        using (PathGradientBrush pgb = new PathGradientBrush(ep))
+                        {
+                            pgb.CenterColor = Color.FromArgb(alpha, col);
+                            pgb.SurroundColors = new Color[] { Color.FromArgb(0, col) };
+                            g.FillPath(pgb, ep);
+                        }
+                    }
+                }
+                g.Restore(st);
+            }
         }
 
         private static int ColorDist(Color a, Color b)
@@ -676,14 +1231,21 @@ namespace SpotifyVolumeKnob
                 int delta = (e.Delta > 0 ? 1 : -1) * ((Control.ModifierKeys & Keys.Shift) != 0 ? 5 : 1);
                 StepNumberTarget(target, delta);
                 if (_editingNumId == target) _editingNumBuf = GetNumberTarget(target).ToString();
-                RenderLayered(false);
+                TriggerNudge(target, delta > 0 ? 1f : -1f);
                 return;
             }
-            if (_activeTab == 2 && _maxScroll > 0f)
+            if (_activeTab == 3 && _maxScroll > 0f)
             {
                 _scrollTarget -= e.Delta * 0.38f;
                 if (_scrollTarget < 0f) _scrollTarget = 0f;
                 if (_scrollTarget > _maxScroll) _scrollTarget = _maxScroll;
+                StartLoop();
+            }
+            else if ((_activeTab == 4 || _activeTab == 5) && _clMaxScroll > 0f)
+            {
+                _clScrollTarget -= e.Delta * 0.42f;
+                if (_clScrollTarget < 0f) _clScrollTarget = 0f;
+                if (_clScrollTarget > _clMaxScroll) _clScrollTarget = _clMaxScroll;
                 StartLoop();
             }
         }
@@ -730,25 +1292,32 @@ namespace SpotifyVolumeKnob
                 }
             }
 
-            if (_closeRect.Contains(pt)) { CloseAnimated(); return; }
-            if (_previewBtnRect.Contains(pt)) { _osd.ShowPreview(); return; }
+            if (_closeRect.Contains(pt)) { TriggerClick("close", _closeRect, pt, false); CloseAnimated(); return; }
+            if (_previewBtnRect.Contains(pt)) { TriggerClick("preview_hdr", _previewBtnRect, pt, true); _eyeBlink = 1f; _osd.ShowPreview(); return; }
 
-            if (_activeTab == 1)
+            if (_activeTab == 1 || _activeTab == 2)
             {
-                if (Gfx.Inset(_hueRect, -6f).Contains(pt)) { _activeDrag = "hue"; Capture = true; UpdateSliderFromPoint("hue", pt); return; }
-                if (Gfx.Inset(_sizeRect, -6f).Contains(pt)) { _activeDrag = "size"; Capture = true; UpdateSliderFromPoint("size", pt); return; }
-                if (!_settings.AlwaysShowOverlay && Gfx.Inset(_hideRect, -6f).Contains(pt)) { _activeDrag = "hide"; Capture = true; UpdateSliderFromPoint("hide", pt); return; }
-                if (Gfx.Inset(_sensRect, -6f).Contains(pt)) { _activeDrag = "sens"; Capture = true; UpdateSliderFromPoint("sens", pt); return; }
-                if (_miniScreenRect.Contains(pt))
+                if (_activeTab == 2 && Gfx.Inset(_hueRect, -6f).Contains(pt)) { _activeDrag = "hue"; Capture = true; StartLoop(); UpdateSliderFromPoint("hue", pt); return; }
+                if (_activeTab == 1 && Gfx.Inset(_sizeRect, -6f).Contains(pt)) { _activeDrag = "size"; Capture = true; StartLoop(); UpdateSliderFromPoint("size", pt); return; }
+                if (_activeTab == 1 && !_settings.AlwaysShowOverlay && Gfx.Inset(_hideRect, -6f).Contains(pt)) { _activeDrag = "hide"; Capture = true; StartLoop(); UpdateSliderFromPoint("hide", pt); return; }
+                if (_activeTab == 1 && Gfx.Inset(_sensRect, -6f).Contains(pt)) { _activeDrag = "sens"; Capture = true; StartLoop(); UpdateSliderFromPoint("sens", pt); return; }
+                if (_activeTab == 2 && _miniScreenRect.Contains(pt))
                 {
                     HitItem snapHit = HitTest(pt);
-                    if (snapHit != null && snapHit.Id.StartsWith("snap:")) { HandleClick(snapHit); return; }
+                    if (snapHit != null && snapHit.Id.StartsWith("snap:")) { TriggerClick(snapHit.Id, snapHit.Rect, pt, true); HandleClick(snapHit); return; }
                     _activeDrag = "miniscreen"; Capture = true; UpdateMiniScreenFromPoint(pt, false); return;
                 }
             }
 
             HitItem hit = HitTest(pt);
-            if (hit != null) { HandleClick(hit); return; }
+            if (hit != null)
+            {
+                if (hit.Id.StartsWith("help:")) return;
+                bool accentPulse = hit.Id == "btn:reload" || hit.Id == "btn:resetctl" || hit.Id.StartsWith("presetdef:") || hit.Id.StartsWith("chip:add:") || hit.Id.StartsWith("font:");
+                TriggerClick(hit.Id, hit.Rect, pt, accentPulse);
+                HandleClick(hit);
+                return;
+            }
 
             RectangleF topBar = new RectangleF(Margin, Margin, WinW, 50f);
             RectangleF railEmpty = new RectangleF(Margin, Margin, RailW, WinH);
@@ -756,10 +1325,55 @@ namespace SpotifyVolumeKnob
             {
                 _draggingWin = true;
                 _dragStartMouse = Control.MousePosition;
+                _lastDragMouse = _dragStartMouse;
                 _dragStartWin = new Point(_winX, _winY);
                 Capture = true;
-                _backdrop.CaptureAtlasExcluding(Handle);
+                StartLoop();
             }
+        }
+
+        private void DrawMattePass(LayeredSurface target)
+        {
+            Bitmap bmp = target.BeginDraw(CanvasPixelW, CanvasPixelH);
+            target.BindForGdiText();
+            try
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    g.Clear(Color.Transparent);
+                    g.CompositingMode = CompositingMode.SourceOver;
+                    if (_shadowCache != null) g.DrawImageUnscaled(_shadowCache, 0, 0);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.Bilinear;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.ScaleTransform(_dpi, _dpi);
+
+                    RectangleF card = new RectangleF(Margin, Margin, WinW, WinH);
+                    LiquidGlass.DrawGlassBase(g, card, Radius, null, WindowCardScreenRect(), false,
+                        Color.FromArgb(255, 20, 20, 22), _accentShown, 0, false);
+                    DrawShellAndContent(g, card);
+                    DrawWindowRim(g, card, Radius);
+                }
+            }
+            finally
+            {
+                target.UnbindForGdiText();
+            }
+        }
+
+        private void RenderDragFast()
+        {
+            if (!IsHandleCreated || !_dragCache.IsReady)
+            {
+                RenderLayered(true);
+                return;
+            }
+
+            int m = (int)Math.Round(Margin * _dpi);
+            Rectangle cardPx = new Rectangle(m, m, (int)Math.Round(WinW * _dpi), (int)Math.Round(WinH * _dpi));
+            _dragCache.CompositeFast(_surface, _backdrop, _dragClipRgn, cardPx, WindowCardScreenRect());
+            _surface.Present(Handle, new Point(_winX - m, _winY - m), 255);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -769,16 +1383,7 @@ namespace SpotifyVolumeKnob
 
             if (_draggingWin)
             {
-                Point cur = Control.MousePosition;
-                _winX = _dragStartWin.X + (cur.X - _dragStartMouse.X);
-                _winY = _dragStartWin.Y + (cur.Y - _dragStartMouse.Y);
-
-                double now = _clock.Elapsed.TotalMilliseconds;
-                if (now - _lastDragRenderMs >= 7.0)
-                {
-                    _lastDragRenderMs = now;
-                    RenderLayered(true);
-                }
+                // Position updates run on the monitor-refresh FramePacer cadence (e.g. 240 Hz)
                 return;
             }
 
@@ -793,22 +1398,63 @@ namespace SpotifyVolumeKnob
             string newHover = _closeRect.Contains(pt) ? "close"
                             : (_previewBtnRect.Contains(pt) ? "preview_hdr"
                             : (hit != null ? hit.Id : null));
+            if (newHover == null)
+            {
+                if (_activeTab == 1)
+                {
+                    if (Gfx.Inset(_sizeRect, -7f).Contains(pt)) newHover = "slider:size";
+                    else if (!_settings.AlwaysShowOverlay && Gfx.Inset(_hideRect, -7f).Contains(pt)) newHover = "slider:hide";
+                    else if (Gfx.Inset(_sensRect, -7f).Contains(pt)) newHover = "slider:sens";
+                }
+                else if (_activeTab == 2)
+                {
+                    if (Gfx.Inset(_hueRect, -7f).Contains(pt)) newHover = "slider:hue";
+                }
+            }
             if (newHover != _hoveredId)
             {
                 _hoveredId = newHover;
-                Cursor = (newHover != null) ? Cursors.Hand : Cursors.Default;
-                if (!_pacer.IsRunning) RenderLayered(false);
+                bool isHelp = (newHover != null && newHover.StartsWith("help:"));
+                Cursor = isHelp ? Cursors.Help : Cursors.Default;
+                if (isHelp && hit != null && hit.Tag is string)
+                {
+                    _tooltipText = (string)hit.Tag;
+                    _tooltipAnchor = new PointF(hit.Rect.X + hit.Rect.Width * 0.5f, hit.Rect.Y + 2f);
+                }
+                StartLoop();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            Cursor = Cursors.Default;
+            if (_hoveredId != null || _pressedId != null)
+            {
+                _hoveredId = null;
+                if (_activeDrag == null && !_draggingWin) _pressedId = null;
+                StartLoop();
             }
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (_pressedId != null)
+            {
+                _pressedId = null;
+                StartLoop();
+            }
             if (_draggingWin)
             {
                 _draggingWin = false;
                 Capture = false;
+                _pacer.Stop();
+                _dragCache.Release();
 
+                Point cur = Control.MousePosition;
+                _winX = _dragStartWin.X + (cur.X - _dragStartMouse.X);
+                _winY = _dragStartWin.Y + (cur.Y - _dragStartMouse.Y);
                 Point clamped = ClampToVisibleScreens(new Point(_winX, _winY));
                 _winX = clamped.X;
                 _winY = clamped.Y;
@@ -816,13 +1462,6 @@ namespace SpotifyVolumeKnob
                 _settings.FlyoutX = _winX;
                 _settings.FlyoutY = _winY;
                 _settings.Save();
-
-                if (!_backdrop.BakeSingleFromAtlas(WindowCardScreenRect()))
-                {
-                    _backdrop.CaptureSingleExcluding(Handle, WindowCardScreenRect());
-                }
-                _backdrop.ReleaseAtlas();
-                MemoryOptimizer.TrimIdle(false);
                 RenderLayered(false);
             }
 
@@ -832,6 +1471,7 @@ namespace SpotifyVolumeKnob
                 _activeDrag = null;
                 Capture = false;
                 _settings.Save();
+                StartLoop();
                 if (finished == "miniscreen" || finished == "size") _osd.ShowPreview();
             }
         }
@@ -897,6 +1537,9 @@ namespace SpotifyVolumeKnob
             _settings.HasCustomPosition = true;
             _settings.CardX = clamped.X;
             _settings.CardY = clamped.Y;
+            _miniPillX = Gfx.Clamp01((clamped.X - wa.Left) / (float)Math.Max(1, wa.Width - cs.Width));
+            _miniPillY = Gfx.Clamp01((clamped.Y - wa.Top) / (float)Math.Max(1, wa.Height - cs.Height));
+            _miniPillInit = true;
             RenderLayered(false);
         }
 
@@ -908,28 +1551,73 @@ namespace SpotifyVolumeKnob
             {
                 CommitNumberEdit();
                 int idx = (int)hit.Tag;
-                if (idx != _activeTab) { _activeTab = idx; _tabFade = 0f; StartLoop(); }
+                if (idx != _activeTab)
+                {
+                    _activeTab = idx;
+                    _tabFade = 0f;
+                    _tooltipAnim = 0f;
+                    _tooltipText = null;
+                    Cursor = Cursors.Default;
+                    StartLoop();
+                }
                 return;
             }
-            if (id.StartsWith("hold:")) { _settings.MainHold = (HoldKind)hit.Tag; _settings.Save(); NotifyChanged(); RenderLayered(false); return; }
-            if (id.StartsWith("step:")) { _editingNumId = null; _settings.StepPercent = (int)hit.Tag; _settings.Save(); NotifyChanged(); RenderLayered(false); return; }
-            if (id.StartsWith("numdec:")) { int d = (Control.ModifierKeys & Keys.Shift) != 0 ? -5 : -1; StepNumberTarget(id.Substring(7), d); RenderLayered(false); return; }
-            if (id.StartsWith("numinc:")) { int d = (Control.ModifierKeys & Keys.Shift) != 0 ? 5 : 1; StepNumberTarget(id.Substring(7), d); RenderLayered(false); return; }
-            if (id.StartsWith("numedit:")) { _editingNumId = id.Substring(8); _editingNumBuf = ""; RenderLayered(false); return; }
+            if (id.StartsWith("hold:")) { _settings.MainHold = (HoldKind)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); return; }
+            if (id.StartsWith("step:")) { _editingNumId = null; _settings.StepPercent = (int)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); return; }
+            if (id.StartsWith("numdec:")) { int d = (Control.ModifierKeys & Keys.Shift) != 0 ? -5 : -1; string tgt = id.Substring(7); StepNumberTarget(tgt, d); TriggerNudge(tgt, -1f); return; }
+            if (id.StartsWith("numinc:")) { int d = (Control.ModifierKeys & Keys.Shift) != 0 ? 5 : 1; string tgt = id.Substring(7); StepNumberTarget(tgt, d); TriggerNudge(tgt, 1f); return; }
+            if (id.StartsWith("numedit:")) { _editingNumId = id.Substring(8); _editingNumBuf = ""; StartLoop(); return; }
+            if (id.StartsWith("presetdef:"))
+            {
+                int idx;
+                if (int.TryParse(id.Substring(10), out idx) && idx >= 0 && idx < 4)
+                {
+                    if (_editingNumId == ("preset:" + idx)) { _editingNumId = null; _editingNumBuf = null; }
+                    _settings.SetPresetPercent(idx, (idx + 1) * 25);
+                    _settings.Save();
+                    NotifyChanged();
+                    _flashAnim["preset:" + idx] = 1f;
+                    _flashAnim[id] = 1f;
+                    StartLoop();
+                }
+                return;
+            }
             if (id == "tog:custompresets") { CommitNumberEdit(); _settings.CustomPresetsEnabled = !_settings.CustomPresetsEnabled; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "tog:wheel") { _settings.MouseWheelEnabled = !_settings.MouseWheelEnabled; _settings.Save(); NotifyChanged(); StartLoop(); return; }
-            if (id == "tog:startup") { AppSettings.SetStartupEnabled(!AppSettings.IsStartupEnabled()); NotifyChanged(); StartLoop(); return; }
+            if (id == "tog:startup")
+            {
+                bool next = !_startupEnabledCached;
+                AppSettings.SetStartupEnabled(next);
+                _startupEnabledCached = AppSettings.IsStartupEnabled();
+                NotifyChanged();
+                StartLoop();
+                return;
+            }
             if (id == "tog:pausezero") { _settings.PauseAtZero = !_settings.PauseAtZero; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "tog:osd") { _settings.ShowOsd = !_settings.ShowOsd; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "tog:alwaysshow") { _settings.AlwaysShowOverlay = !_settings.AlwaysShowOverlay; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "tog:track") { _settings.ShowTrackInfo = !_settings.ShowTrackInfo; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
             if (id == "tog:trackpop") { _settings.ShowOnTrackChange = !_settings.ShowOnTrackChange; _settings.Save(); NotifyChanged(); StartLoop(); return; }
-            if (id.StartsWith("lang:")) { _settings.Language = (string)hit.Tag; Lang.Current = _settings.Language; _settings.Save(); NotifyChanged(); RenderLayered(false); return; }
-            if (id == "btn:reload") { _input.ReinstallHooks(); _osd.ShowPreview(); return; }
-            if (id.StartsWith("iconmode:")) { _settings.IconMode = (OverlayIconMode)hit.Tag; _settings.Save(); NotifyChanged(); RenderLayered(false); _osd.ShowPreview(); return; }
-            if (id.StartsWith("ctrlmode:")) { _settings.PlaybackControlsMode = (OverlayRevealMode)hit.Tag; _settings.Save(); NotifyChanged(); RenderLayered(false); _osd.ShowPreview(); return; }
-            if (id.StartsWith("progmode:")) { _settings.SongProgressMode = (OverlayRevealMode)hit.Tag; _settings.Save(); NotifyChanged(); RenderLayered(false); _osd.ShowPreview(); return; }
+            if (id == "tog:extracontrols") { _settings.ShowExtraControls = !_settings.ShowExtraControls; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
+            if (id.StartsWith("lang:")) { _settings.Language = (string)hit.Tag; Lang.Current = _settings.Language; _settings.Save(); NotifyChanged(); StartLoop(); return; }
+            if (id == "btn:changelog") { ShowChangelogTab(); return; }
+            if (id.StartsWith("gh:")) { OpenGitHubUrl(hit.Tag as string); return; }
+            if (id == "btn:reload") { _input.ReinstallHooks(); _flashAnim["btn:reload"] = 1f; StartLoop(); _osd.ShowPreview(); return; }
+            if (id.StartsWith("iconmode:")) { _settings.IconMode = (OverlayIconMode)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
+            if (id.StartsWith("ctrlmode:")) { _settings.PlaybackControlsMode = (OverlayRevealMode)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
+            if (id.StartsWith("progmode:")) { _settings.SongProgressMode = (OverlayRevealMode)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
             if (id.StartsWith("colormode:")) { _settings.UseCoverColor = (bool)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
+            if (id.StartsWith("font:"))
+            {
+                _settings.UiFont = (AppFont)hit.Tag;
+                Gfx.ActiveFont = _settings.UiFont;
+                _settings.Save();
+                RebuildFonts();
+                NotifyChanged();
+                StartLoop();
+                _osd.ShowPreview();
+                return;
+            }
             if (id.StartsWith("swatch:"))
             {
                 _settings.Accent = (Color)hit.Tag;
@@ -941,8 +1629,8 @@ namespace SpotifyVolumeKnob
                 _osd.ShowPreview();
                 return;
             }
-            if (id == "btn:reposition") { _osd.EnterMoveMode(); return; }
-            if (id == "btn:resetpos") { _settings.HasCustomPosition = false; _settings.CardX = 0; _settings.CardY = 0; _settings.Save(); _osd.ResetToDefaultPosition(true); RenderLayered(false); return; }
+            if (id == "btn:reposition") { StartLoop(); _osd.EnterMoveMode(); return; }
+            if (id == "btn:resetpos") { _settings.HasCustomPosition = false; _settings.CardX = 0; _settings.CardY = 0; _settings.Save(); _osd.ResetToDefaultPosition(true); StartLoop(); return; }
             if (id.StartsWith("snap:"))
             {
                 OsdSnapPreset preset = (OsdSnapPreset)hit.Tag;
@@ -952,13 +1640,13 @@ namespace SpotifyVolumeKnob
                 _settings.CardX = clamped.X;
                 _settings.CardY = clamped.Y;
                 _settings.Save();
-                RenderLayered(false);
+                StartLoop();
                 return;
             }
-            if (id.StartsWith("chip:del:")) { _settings.Bindings.Remove((KeyBinding)hit.Tag); _settings.Save(); NotifyChanged(); RenderLayered(false); return; }
+            if (id.StartsWith("chip:del:")) { _settings.Bindings.Remove((KeyBinding)hit.Tag); _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id.StartsWith("chip:edit:")) { KeyBinding b = (KeyBinding)hit.Tag; BeginRecording(b.Action, b); return; }
             if (id.StartsWith("chip:add:")) { BeginRecording((ActionKind)hit.Tag, null); return; }
-            if (id == "btn:resetctl") { _settings.Bindings = Bindings.CreateDefaults(); _settings.Save(); NotifyChanged(); ShowStatus(Lang.T("ctl.restored")); StartLoop(); return; }
+            if (id == "btn:resetctl") { _settings.Bindings = Bindings.CreateDefaults(); _settings.Save(); NotifyChanged(); _flashAnim["btn:resetctl"] = 1f; ShowStatus(Lang.T("ctl.restored")); StartLoop(); return; }
             if (id == "btn:update" && _updater != null)
             {
                 if (_updater.Status == UpdateStatus.Available || (_updater.Status == UpdateStatus.Error && _updater.Available != null))
@@ -1083,15 +1771,17 @@ namespace SpotifyVolumeKnob
                     g.ScaleTransform(_dpi, _dpi);
 
                     RectangleF card = new RectangleF(Margin, Margin, WinW, WinH);
-                    Rectangle screenRect = WindowCardScreenRect();
 
-                    // Clean matte smoked translucent glass — NO neon glow, NO glare!
-                    LiquidGlass.DrawGlassBase(g, card, Radius, _backdrop, screenRect, isDragging,
-                        Color.FromArgb(196, 20, 22, 26), _accentShown, 0, false);
+                    // Crisp solid matte neutral-graphite surface (zero muddy desktop blur bleed)
+                    using (GraphicsPath cp = Gfx.RoundRect(card, Radius))
+                    using (SolidBrush bg = new SolidBrush(Color.FromArgb(255, 20, 20, 22)))
+                    {
+                        g.FillPath(bg, cp);
+                    }
 
                     DrawShellAndContent(g, card);
 
-                    LiquidGlass.DrawGlassRim(g, card, Radius, -90f, 1f);
+                    DrawWindowRim(g, card, Radius);
                 }
             }
             finally
@@ -1106,22 +1796,36 @@ namespace SpotifyVolumeKnob
             _surface.Present(Handle, new Point(_winX - m, _winY - m + slideY), alpha);
         }
 
+        private static void DrawWindowRim(Graphics g, RectangleF r, float radius)
+        {
+            using (GraphicsPath outer = Gfx.RoundRect(Gfx.Inset(r, -0.5f), radius + 0.5f))
+            using (Pen dark = new Pen(Color.FromArgb(135, 0, 0, 0), 1f))
+            {
+                g.DrawPath(dark, outer);
+            }
+            using (GraphicsPath path = Gfx.RoundRect(r, radius))
+            using (Pen rim = new Pen(Color.FromArgb(255, 42, 42, 49), 1f))
+            {
+                g.DrawPath(rim, path);
+            }
+        }
+
         private void DrawShellAndContent(Graphics g, RectangleF card)
         {
-            // Calm tonal left sidebar
+            // Solid recessed tonal sidebar
             GraphicsState st = g.Save();
             using (GraphicsPath clip = Gfx.RoundRect(card, Radius))
             {
                 g.SetClip(clip);
-                using (SolidBrush railBg = new SolidBrush(Color.FromArgb(62, 0, 0, 0)))
+                using (SolidBrush railBg = new SolidBrush(Color.FromArgb(255, 15, 15, 17)))
                 {
                     g.FillRectangle(railBg, card.X, card.Y, RailW, card.Height);
                 }
             }
             g.Restore(st);
 
-            // Subtle vertical hairline divider
-            using (Pen div = new Pen(Color.FromArgb(20, 255, 255, 255), 1f))
+            // Crisp hairline divider
+            using (Pen div = new Pen(Color.FromArgb(255, 34, 34, 39), 1f))
             {
                 g.DrawLine(div, card.X + RailW, card.Y, card.X + RailW, card.Bottom);
             }
@@ -1132,21 +1836,30 @@ namespace SpotifyVolumeKnob
             float contentX = card.X + RailW + 22f;
             float contentW = card.Width - RailW - 44f;
 
-            string[] titles = new string[] { Lang.T("tab.general"), Lang.T("tab.appearance"), Lang.T("tab.controls") };
-            string[] subs = new string[] { Lang.T("sub.general"), Lang.T("sub.appearance"), Lang.T("sub.controls") };
+            string[] titles = new string[]
+            {
+                Lang.T("tab.general"), Lang.T("tab.overlay"), Lang.T("tab.style"),
+                Lang.T("tab.controls"), Lang.T("tab.changelog"), Lang.T("tab.whatsnew")
+            };
+            int titleIdx = Math.Max(0, Math.Min(titles.Length - 1, _activeTab));
 
-            Gfx.DrawCrispText(g, titles[_activeTab], _fPageTitle, Color.FromArgb(248, 249, 252), contentX, card.Y + 14f, _dpi);
-            Gfx.DrawCrispText(g, subs[_activeTab], _fPageSub, Color.FromArgb(182, 188, 200), contentX, card.Y + 39f, _dpi);
+            Gfx.DrawCrispText(g, titles[titleIdx], _fPageTitle, Color.FromArgb(255, 244, 244, 246), contentX, card.Y + 16f, _dpi);
 
-            DrawHeaderIconButton(g, _previewBtnRect, _hoveredId == "preview_hdr", false);
-            DrawHeaderIconButton(g, _closeRect, _hoveredId == "close", true);
+            DrawHeaderIconButton(g, "preview_hdr", _previewBtnRect, false);
+            DrawHeaderIconButton(g, "close", _closeRect, true);
 
-            RectangleF body = new RectangleF(contentX, card.Y + 66f, contentW, card.Height - 82f);
             float pageAlpha = Gfx.EaseOutCubic(_tabFade);
+            float pageSlide = (1f - pageAlpha) * 6f;
+            RectangleF body = new RectangleF(contentX, card.Y + 56f + pageSlide, contentW, card.Height - 74f);
 
             if (_activeTab == 0) DrawGeneralTab(g, body, pageAlpha);
-            else if (_activeTab == 1) DrawAppearanceTab(g, body, pageAlpha);
-            else DrawControlsTab(g, body, pageAlpha);
+            else if (_activeTab == 1) DrawOverlayTab(g, body, pageAlpha);
+            else if (_activeTab == 2) DrawStyleTab(g, body, pageAlpha);
+            else if (_activeTab == 3) DrawControlsTab(g, body, pageAlpha);
+            else if (_activeTab == 4) DrawChangelogTab(g, body, pageAlpha);
+            else DrawWhatsNewTab(g, body, pageAlpha);
+
+            DrawHelpTooltip(g, card);
         }
 
         private void DrawSidebar(Graphics g, RectangleF rail)
@@ -1159,53 +1872,129 @@ namespace SpotifyVolumeKnob
             }
             DrawMiniWaves(g, mark, Gfx.ContrastText(_accentShown));
 
-            Gfx.DrawCrispText(g, Lang.T("app.short"), _fBrand, Color.FromArgb(246, 248, 250), rail.X + 54f, rail.Y + 17f, _dpi);
-            Gfx.DrawCrispText(g, Lang.T("tag.version"), _fBadge, Color.FromArgb(172, 180, 194), rail.X + 54f, rail.Y + 35f, _dpi);
+            Gfx.DrawCrispText(g, Lang.T("app.short"), _fBrand, Color.FromArgb(255, 242, 242, 245), rail.X + 54f, rail.Y + 15f, _dpi);
+
+            // Subtle clickable version link — reads as quiet metadata at rest, gently wakes up on hover
+            string verTxt = Lang.T("tag.version");
+            float verW = Gfx.MeasureCrispWidth(g, verTxt, _fBadge, _dpi);
+            float verX = rail.X + 54f;
+            float verY = rail.Y + 34f;
+            RectangleF verHit = new RectangleF(verX - 5f, verY - 2f, verW + 22f, 20f);
+            _hits.Add(new HitItem("btn:changelog", verHit, null));
+            float vHov = HoverT("btn:changelog");
+            float vPress = PressT("btn:changelog");
+            if (vHov > 0.01f)
+            {
+                using (GraphicsPath vp = Gfx.RoundRect(verHit, 5f))
+                using (SolidBrush vb = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(20 * vHov), 0, 255), 255, 255, 255)))
+                    g.FillPath(vb, vp);
+            }
+            if (_hoveredId == "btn:changelog")
+            {
+                _tooltipText = Lang.T("cl.tip");
+                _tooltipAnchor = new PointF(verHit.Right + 2f, verHit.Y + verHit.Height * 0.5f);
+            }
+            Color verCol = Gfx.Lerp(Color.FromArgb(255, 134, 134, 146), Color.FromArgb(255, 236, 238, 244), vHov);
+            Gfx.DrawCrispText(g, verTxt, _fBadge, verCol, verX, verY + 1f + vPress * 0.5f, _dpi);
+
+            // Subtle animated hairline underline on hover
+            if (vHov > 0.02f)
+            {
+                using (Pen up = new Pen(Gfx.WithA(verCol, (int)(130 * vHov)), 1f))
+                    g.DrawLine(up, verX, verY + 15.5f, verX + verW * vHov, verY + 15.5f);
+            }
+
+            // Minimal quiet chevron hints clickability without looking like a button box
+            float chx = verX + verW + 6f + vHov * 2f;
+            float chy = verY + 7.5f + vPress * 0.5f;
+            Color chCol = Gfx.Lerp(Color.FromArgb(255, 96, 96, 108), Color.FromArgb(255, 224, 226, 234), vHov);
+            using (Pen cp = new Pen(chCol, 1.25f))
+            {
+                cp.StartCap = LineCap.Round; cp.EndCap = LineCap.Round; cp.LineJoin = LineJoin.Round;
+                g.DrawLine(cp, chx, chy - 2.6f, chx + 2.6f, chy);
+                g.DrawLine(cp, chx + 2.6f, chy, chx, chy + 2.6f);
+            }
 
             // Clean neutral vertical nav selector + subtle accent bar
             float navX = rail.X + 11f;
             float navW = rail.Width - 22f;
-            float navTop = rail.Y + 76f;
+            float navTop = rail.Y + 68f;
             float navH = 38f;
             float navGap = 5f;
 
-            float indY = navTop + _tabIndicator * (navH + navGap);
+            float tempExtraOffset = (_tabIndicator > 3.01f) ? (Math.Min(1f, _tabIndicator - 3f) * 11f) : 0f;
+            float indY = navTop + _tabIndicator * (navH + navGap) + tempExtraOffset;
             RectangleF indRect = new RectangleF(navX, indY, navW, navH);
             using (GraphicsPath ip = Gfx.RoundRect(indRect, 8f))
-            using (SolidBrush ib = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
+            using (SolidBrush ib = new SolidBrush(Color.FromArgb(255, 27, 27, 32)))
+            using (Pen irim = new Pen(Color.FromArgb(255, 43, 43, 50), 1f))
             {
                 g.FillPath(ib, ip);
+                g.DrawPath(irim, ip);
             }
-            using (GraphicsPath pip = Gfx.RoundRect(new RectangleF(indRect.X + 2f, indRect.Y + 9f, 3f, 18f), 1.5f))
+            float activeSlot = (_activeTab >= 4) ? 4f : _activeTab;
+            float travel = Math.Min(1f, Math.Abs(_tabIndicator - activeSlot));
+            float pipH = 18f + travel * 8f;
+            float pipY = indRect.Y + (indRect.Height - pipH) * 0.5f;
+            using (GraphicsPath pip = Gfx.RoundRect(new RectangleF(indRect.X + 2f, pipY, 2.5f, pipH), 1.25f))
             using (SolidBrush pb = new SolidBrush(_accentShown))
             {
                 g.FillPath(pb, pip);
             }
 
-            string[] navLabels = new string[] { Lang.T("tab.general"), Lang.T("tab.appearance"), Lang.T("tab.controls") };
-            for (int i = 0; i < 3; i++)
+            string[] navLabels = new string[] { Lang.T("tab.general"), Lang.T("tab.overlay"), Lang.T("tab.style"), Lang.T("tab.controls") };
+            for (int i = 0; i < 4; i++)
             {
                 RectangleF nr = new RectangleF(navX, navTop + i * (navH + navGap), navW, navH);
                 string nid = "tab:" + i;
                 _hits.Add(new HitItem(nid, nr, i));
 
                 float activeBlend = Gfx.Clamp01(1f - Math.Abs(_tabIndicator - i));
-                if (_hoveredId == nid && activeBlend < 0.5f)
+                float hovRaw = HoverT(nid);
+                float hovSp = HoverSpring(nid);
+                float pressT = PressT(nid);
+                float hovT = hovRaw * (1f - activeBlend);
+                RectangleF drawNr = Gfx.Inset(nr, pressT * 1.1f - hovSp * 0.6f * (1f - activeBlend));
+                if (hovT > 0.01f)
                 {
-                    using (GraphicsPath hp = Gfx.RoundRect(nr, 8f))
-                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(14, 255, 255, 255)))
+                    using (GraphicsPath hp = Gfx.RoundRect(drawNr, 8f))
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb((int)(255 * hovT), 26, 26, 31)))
                     {
                         g.FillPath(hb, hp);
                     }
                 }
+                DrawButtonPulses(g, nid, drawNr, 8f, 1f);
 
-                Color ic = Gfx.Lerp(Color.FromArgb(150, 156, 168), Color.FromArgb(244, 246, 248), activeBlend);
-                Color tc = Gfx.Lerp(Color.FromArgb(172, 178, 190), Color.FromArgb(246, 247, 249), activeBlend);
+                float bright = Gfx.Clamp01(activeBlend + hovRaw * 0.75f);
+                Color ic = Gfx.Lerp(Color.FromArgb(255, 130, 130, 140), Color.White, bright);
+                Color tc = Gfx.Lerp(Color.FromArgb(255, 162, 162, 172), Color.White, bright);
 
-                DrawNavIcon(g, i, nr.X + 14f, nr.Y + 10f, ic);
+                float iconAnim = hovSp + ClickKick(nid) * 0.55f;
+                DrawNavIcon(g, i, nr.X + 14f, nr.Y + 10f, ic, iconAnim);
+                float navTextScale = 1f + hovSp * 0.065f - pressT * 0.055f;
                 using (StringFormat sf = LeftMiddleFormat())
                 {
-                    Gfx.DrawCrispText(g, navLabels[i], _fNav, tc, new RectangleF(nr.X + 38f, nr.Y, nr.Width - 44f, nr.Height), _dpi, sf);
+                    Gfx.DrawScaledText(g, navLabels[i], _fNav, tc, new RectangleF(nr.X + 38f, nr.Y, nr.Width - 44f, nr.Height), _dpi, sf, navTextScale);
+                }
+            }
+
+            // Temporary sidebar tab (ONLY visible while viewing Changelog or What's new; vanishes when switching tabs)
+            if (_activeTab == 4 || _activeTab == 5)
+            {
+                float sepY = navTop + 4f * (navH + navGap) + 2f;
+                using (Pen sp = new Pen(Color.FromArgb(255, 34, 34, 41), 1f))
+                    g.DrawLine(sp, navX + 6f, sepY, navX + navW - 6f, sepY);
+
+                RectangleF tr = new RectangleF(navX, navTop + 4f * (navH + navGap) + 11f, navW, navH);
+                string tLabel = (_activeTab == 4) ? Lang.T("tab.changelog") : Lang.T("tab.whatsnew");
+                float activeBlend = Gfx.Clamp01(1f - Math.Abs(_tabIndicator - 4f));
+                Color ic = (_activeTab == 5) ? Gfx.Lerp(Color.FromArgb(255, 180, 184, 196), _accentShown, activeBlend)
+                                             : Gfx.Lerp(Color.FromArgb(255, 130, 130, 140), Color.White, activeBlend);
+                Color tc = Gfx.Lerp(Color.FromArgb(255, 162, 162, 172), Color.White, activeBlend);
+                DrawNavIcon(g, _activeTab, tr.X + 14f, tr.Y + 10f, ic, 0f);
+                using (StringFormat sf = LeftMiddleFormat())
+                {
+                    Gfx.DrawCrispText(g, tLabel, _fNav, tc, new RectangleF(tr.X + 38f, tr.Y, tr.Width - 44f, tr.Height), _dpi, sf);
                 }
             }
 
@@ -1230,32 +2019,32 @@ namespace SpotifyVolumeKnob
             else
             {
                 using (GraphicsPath cp = Gfx.RoundRect(covR, 7f))
-                using (SolidBrush cb = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
+                using (SolidBrush cb = new SolidBrush(Color.FromArgb(255, 34, 34, 40)))
                 {
                     g.FillPath(cb, cp);
                 }
-                DrawMiniWaves(g, Gfx.Inset(covR, 6f), Color.FromArgb(210, 216, 226));
+                DrawMiniWaves(g, Gfx.Inset(covR, 6f), Color.FromArgb(255, 196, 196, 206));
             }
 
-            float tx = covR.Right + 9f;
-            float tw = mini.Right - 8f - tx;
+            float tx = covR.Right + 8f;
+            float tw = mini.Right - 6f - tx;
             string songText = _track.HasTrack ? (_track.Title ?? "Spotify") : "Spotify";
             using (StringFormat clip = new StringFormat(StringFormatFlags.NoWrap))
             {
                 clip.Trimming = StringTrimming.EllipsisCharacter;
-                Gfx.DrawCrispText(g, songText, _fMiniTitle, Color.FromArgb(242, 244, 247), new RectangleF(tx, mini.Y + 13f, tw, 18f), _dpi, clip);
+                Gfx.DrawCrispText(g, songText, _fMiniTitle, Color.FromArgb(242, 244, 247), new RectangleF(tx, mini.Y + 12f, tw, 20f), _dpi, clip);
 
                 Color dotCol = !_liveFound ? Color.FromArgb(118, 124, 136)
                              : (_liveMuted ? Color.FromArgb(228, 92, 92)
                              : (_track.IsPlaying ? _accentShown : Color.FromArgb(204, 178, 86)));
                 using (SolidBrush db = new SolidBrush(dotCol))
                 {
-                    g.FillEllipse(db, tx, mini.Y + 37f, 6f, 6f);
+                    g.FillEllipse(db, tx, mini.Y + 38f, 6f, 6f);
                 }
 
                 string sub = _liveMuted ? Lang.T("osd.muted")
                            : (_liveVolPct >= 0 ? (_liveVolPct + "%") : Lang.T("status.idle"));
-                Gfx.DrawCrispText(g, sub, _fMiniSub, Color.FromArgb(168, 174, 186), new RectangleF(tx + 10f, mini.Y + 32f, tw - 10f, 16f), _dpi, clip);
+                Gfx.DrawCrispText(g, sub, _fMiniSub, Color.FromArgb(255, 140, 140, 150), new RectangleF(tx + 10f, mini.Y + 32f, tw - 10f, 18f), _dpi, clip);
             }
         }
 
@@ -1267,7 +2056,8 @@ namespace SpotifyVolumeKnob
 
             bool isErr = (st == UpdateStatus.Error);
             bool isBusy = (st == UpdateStatus.Downloading || st == UpdateStatus.Installing);
-            bool hovered = (_hoveredId == "btn:update" && !isBusy);
+            float hovT = isBusy ? 0f : HoverT("btn:update");
+            float hovSp = isBusy ? 0f : HoverSpring("btn:update");
             Color baseCol = isErr ? Color.FromArgb(255, 228, 92, 92) : _accentShown;
 
             if (!isBusy)
@@ -1275,23 +2065,26 @@ namespace SpotifyVolumeKnob
                 _hits.Add(new HitItem("btn:update", r, null));
             }
 
-            using (GraphicsPath rp = Gfx.RoundRect(r, 10f))
-            using (SolidBrush bg = new SolidBrush(Color.FromArgb(hovered ? 48 : 30, baseCol.R, baseCol.G, baseCol.B)))
-            using (Pen rim = new Pen(Color.FromArgb(hovered ? 150 : 104, baseCol.R, baseCol.G, baseCol.B), 1f))
+            Color cardBg = Gfx.Lerp(Color.FromArgb(255, 27, 27, 33), Color.FromArgb(255, 36, 36, 43), hovT);
+            using (GraphicsPath rp = Gfx.RoundRect(r, 9f))
+            using (SolidBrush bg = new SolidBrush(cardBg))
+            using (Pen rim = new Pen(Gfx.WithA(baseCol, (int)(120 + 68 * hovT)), 1f))
             {
                 g.FillPath(bg, rp);
                 g.DrawPath(rim, rp);
             }
+            DrawButtonPulses(g, "btn:update", r, 9f, 1f);
 
-            // Minimal downward arrow icon left
+            // Minimal downward arrow icon left (bounces smoothly down on hover)
             float ix = r.X + 16f;
             float iy = r.Y + 15f;
+            float ay = iy + hovSp * 1.6f;
             using (Pen ip = new Pen(baseCol, 1.8f))
             {
                 ip.StartCap = LineCap.Round; ip.EndCap = LineCap.Round; ip.LineJoin = LineJoin.Round;
-                g.DrawLine(ip, ix, iy, ix, iy + 11f);
-                g.DrawLine(ip, ix - 4f, iy + 7f, ix, iy + 11f);
-                g.DrawLine(ip, ix + 4f, iy + 7f, ix, iy + 11f);
+                g.DrawLine(ip, ix, ay, ix, ay + 10.5f);
+                g.DrawLine(ip, ix - 4f, ay + 6.5f, ix, ay + 10.5f);
+                g.DrawLine(ip, ix + 4f, ay + 6.5f, ix, ay + 10.5f);
                 g.DrawLine(ip, ix - 4.5f, iy + 14.5f, ix + 4.5f, iy + 14.5f);
             }
 
@@ -1336,7 +2129,7 @@ namespace SpotifyVolumeKnob
             }
         }
 
-        private static void DrawNavIcon(Graphics g, int idx, float x, float y, Color c)
+        private static void DrawNavIcon(Graphics g, int idx, float x, float y, Color c, float anim)
         {
             using (Pen p = new Pen(c, 1.45f))
             using (SolidBrush b = new SolidBrush(c))
@@ -1350,16 +2143,57 @@ namespace SpotifyVolumeKnob
                     g.DrawLine(p, x + 1f, y + 3.5f, x + 14.5f, y + 3.5f);
                     g.DrawLine(p, x + 1f, y + 8.5f, x + 14.5f, y + 8.5f);
                     g.DrawLine(p, x + 1f, y + 13.5f, x + 14.5f, y + 13.5f);
-                    g.FillEllipse(b, x + 3.8f, y + 1.5f, 4f, 4f);
-                    g.FillEllipse(b, x + 9.2f, y + 6.5f, 4f, 4f);
-                    g.FillEllipse(b, x + 5.2f, y + 11.5f, 4f, 4f);
+                    g.FillEllipse(b, x + 3.8f + anim * 2.8f, y + 1.5f, 4f, 4f);
+                    g.FillEllipse(b, x + 9.2f - anim * 3.0f, y + 6.5f, 4f, 4f);
+                    g.FillEllipse(b, x + 5.2f + anim * 2.5f, y + 11.5f, 4f, 4f);
                 }
                 else if (idx == 1)
                 {
-                    g.DrawEllipse(p, x + 1.5f, y + 1.5f, 13f, 13f);
-                    g.FillEllipse(b, x + 4.8f, y + 4.8f, 2.3f, 2.3f);
-                    g.FillEllipse(b, x + 8.8f, y + 5.0f, 2.2f, 2.2f);
-                    g.FillEllipse(b, x + 4.8f, y + 9.0f, 2.3f, 2.3f);
+                    using (GraphicsPath sp = Gfx.RoundRect(new RectangleF(x + 0.5f, y + 2f, 15f, 11f), 2.5f))
+                    {
+                        g.DrawPath(p, sp);
+                    }
+                    float pw = 9f + anim * 1.4f;
+                    float px = x + 8f - pw * 0.5f;
+                    float py = y + 8f - anim * 1.8f;
+                    using (GraphicsPath pp = Gfx.RoundRect(new RectangleF(px, py, pw, 3f), 1.5f))
+                    {
+                        g.FillPath(b, pp);
+                    }
+                }
+                else if (idx == 2)
+                {
+                    GraphicsState st = g.Save();
+                    g.TranslateTransform(x + 8f, y + 8f);
+                    g.RotateTransform(anim * 34f);
+                    g.DrawEllipse(p, -6.5f, -6.5f, 13f, 13f);
+                    g.FillEllipse(b, -3.2f, -3.2f, 2.3f, 2.3f);
+                    g.FillEllipse(b, 0.8f, -3.0f, 2.2f, 2.2f);
+                    g.FillEllipse(b, -3.2f, 1.0f, 2.3f, 2.3f);
+                    g.Restore(st);
+                }
+                else if (idx == 4)
+                {
+                    // Clock/history icon for temporary Changelog tab
+                    g.DrawEllipse(p, x + 1f, y + 1f, 14f, 14f);
+                    g.DrawLine(p, x + 8f, y + 4.5f, x + 8f, y + 8.3f);
+                    g.DrawLine(p, x + 8f, y + 8.3f, x + 11f, y + 10f);
+                }
+                else if (idx == 5)
+                {
+                    // 4-point sparkle icon for temporary What's new tab
+                    PointF[] sp = new PointF[]
+                    {
+                        new PointF(x + 8f, y + 0.8f),
+                        new PointF(x + 9.9f, y + 6.1f),
+                        new PointF(x + 15.2f, y + 8f),
+                        new PointF(x + 9.9f, y + 9.9f),
+                        new PointF(x + 8f, y + 15.2f),
+                        new PointF(x + 6.1f, y + 9.9f),
+                        new PointF(x + 0.8f, y + 8f),
+                        new PointF(x + 6.1f, y + 6.1f)
+                    };
+                    g.DrawPolygon(p, sp);
                 }
                 else
                 {
@@ -1367,150 +2201,261 @@ namespace SpotifyVolumeKnob
                     {
                         g.DrawPath(p, kp);
                     }
-                    g.FillRectangle(b, x + 3.2f, y + 5.5f, 1.8f, 1.6f);
-                    g.FillRectangle(b, x + 7.1f, y + 5.5f, 1.8f, 1.6f);
-                    g.FillRectangle(b, x + 11f, y + 5.5f, 1.8f, 1.6f);
-                    g.DrawLine(p, x + 4.5f, y + 10.2f, x + 11.5f, y + 10.2f);
+                    float d1 = anim * 0.9f;
+                    float d2 = anim * 0.45f;
+                    g.FillRectangle(b, x + 3.2f, y + 5.5f + d1, 1.8f, 1.6f);
+                    g.FillRectangle(b, x + 7.1f, y + 5.5f - d2, 1.8f, 1.6f);
+                    g.FillRectangle(b, x + 11f, y + 5.5f + d1, 1.8f, 1.6f);
+                    g.DrawLine(p, x + 4.5f - anim * 0.6f, y + 10.2f, x + 11.5f + anim * 0.6f, y + 10.2f);
                 }
             }
         }
 
-        private void DrawHeaderIconButton(Graphics g, RectangleF r, bool hovered, bool isClose)
+        private void DrawHeaderIconButton(Graphics g, string id, RectangleF r, bool isClose)
         {
-            if (hovered)
+            float hovT = HoverT(id);
+            float hovSp = HoverSpring(id);
+            float pressT = PressT(id);
+            float grow = hovSp * 1.5f - pressT * 1.7f;
+            RectangleF dr = Gfx.Inset(new RectangleF(r.X, r.Y + pressT * 0.6f, r.Width, r.Height), -grow);
+
+            if (hovT > 0.01f)
             {
-                using (GraphicsPath p = Gfx.RoundRect(r, 7f))
-                using (SolidBrush bg = new SolidBrush(isClose ? Color.FromArgb(180, 210, 62, 62) : Color.FromArgb(28, 255, 255, 255)))
+                Color bgCol = isClose
+                    ? Color.FromArgb((int)(228 * hovT), 205, 58, 58)
+                    : Color.FromArgb((int)(255 * hovT), 39, 39, 47);
+                using (GraphicsPath p = Gfx.RoundRect(dr, 7.5f))
+                using (SolidBrush bg = new SolidBrush(bgCol))
                 {
                     g.FillPath(bg, p);
                 }
             }
+            DrawButtonPulses(g, id, dr, 7.5f, 1f);
 
-            float cx = r.X + r.Width * 0.5f;
-            float cy = r.Y + r.Height * 0.5f;
-            using (Pen pen = new Pen(hovered ? Color.White : Color.FromArgb(166, 172, 184), 1.45f))
+            float cx = dr.X + dr.Width * 0.5f;
+            float cy = dr.Y + dr.Height * 0.5f;
+            Color strokeCol = Gfx.Lerp(Color.FromArgb(255, 148, 148, 158), Color.White, hovT);
+            using (Pen pen = new Pen(strokeCol, 1.45f))
             {
                 pen.StartCap = LineCap.Round;
                 pen.EndCap = LineCap.Round;
                 if (isClose)
                 {
-                    g.DrawLine(pen, cx - 4f, cy - 4f, cx + 4f, cy + 4f);
-                    g.DrawLine(pen, cx + 4f, cy - 4f, cx - 4f, cy + 4f);
+                    GraphicsState st = g.Save();
+                    g.TranslateTransform(cx, cy);
+                    g.RotateTransform(hovSp * 90f);
+                    float sc = 1f + hovSp * 0.16f - pressT * 0.15f;
+                    g.ScaleTransform(sc, sc);
+                    g.DrawLine(pen, -4f, -4f, 4f, 4f);
+                    g.DrawLine(pen, 4f, -4f, -4f, 4f);
+                    g.Restore(st);
                 }
                 else
                 {
-                    g.DrawArc(pen, cx - 6.5f, cy - 3.5f, 13f, 7.5f, 200, 140);
-                    g.DrawArc(pen, cx - 6.5f, cy - 4f, 13f, 7.5f, 20, 140);
-                    using (SolidBrush dot = new SolidBrush(hovered ? Color.White : Color.FromArgb(170, 176, 188)))
+                    // Crisp blink on click + gentle scale & pupil dilation on hover
+                    float blinkClose = _eyeBlink > 0f ? (float)Math.Sin(_eyeBlink * Math.PI) : 0f;
+                    float openScale = Math.Max(0.12f, 1f - blinkClose * 0.88f);
+                    float sc = 1f + hovSp * 0.14f - pressT * 0.13f;
+                    GraphicsState st = g.Save();
+                    g.TranslateTransform(cx, cy);
+                    g.ScaleTransform(sc, openScale * sc);
+                    g.DrawArc(pen, -6.5f, -3.5f, 13f, 7.5f, 200, 140);
+                    g.DrawArc(pen, -6.5f, -4f, 13f, 7.5f, 20, 140);
+                    float pr = 2.0f + hovSp * 0.45f;
+                    Color dotCol = Gfx.Lerp(Color.FromArgb(255, 170, 176, 188), Color.White, hovT);
+                    using (SolidBrush dot = new SolidBrush(dotCol))
                     {
-                        g.FillEllipse(dot, cx - 2f, cy - 2f, 4f, 4f);
+                        g.FillEllipse(dot, -pr, -pr, pr * 2f, pr * 2f);
                     }
+                    g.Restore(st);
                 }
             }
+        }
+
+        private const float HdrH = 36f;
+
+        // Bold white card header + hairline rule underneath
+        private void DrawCardHeader(Graphics g, RectangleF card, string title, float a)
+        {
+            DrawHeaderTitle(g, card.X + 16f, card.Y + 11f, title, a);
+            DrawHeaderRule(g, card, a);
+        }
+
+        private void DrawHeaderRule(Graphics g, RectangleF card, float a)
+        {
+            using (Pen p = new Pen(Color.FromArgb((int)(255 * a), 38, 38, 45), 1f))
+            {
+                g.DrawLine(p, card.X + 1f, card.Y + HdrH, card.Right - 1f, card.Y + HdrH);
+            }
+        }
+
+        private void DrawHeaderTitle(Graphics g, float x, float y, string text, float a)
+        {
+            Gfx.DrawCrispText(g, text, _fSection, Color.FromArgb((int)(255 * a), 255, 255, 255), x, y, _dpi);
         }
 
         private void DrawGeneralTab(Graphics g, RectangleF body, float a)
         {
             float gap = 12f;
-            float holdW = body.Width * 0.56f;
+            float holdW = body.Width * 0.62f;
             float stepW = body.Width - holdW - gap;
 
-            // Hold Hotkey (3x2 grid — generous space for "Strg+Shift")
-            RectangleF cHold = new RectangleF(body.X, body.Y, holdW, 146f);
-            LiquidGlass.DrawBentoCard(g, cHold, 12f, a);
-            DrawSectionTitle(g, Lang.T("sec.hotkey"), cHold.X + 16f, cHold.Y + 13f, a);
+            // HOLD HOTKEY — header + recessed well with 3x2 keycaps
+            RectangleF cHold = new RectangleF(body.X, body.Y, holdW, 168f);
+            LiquidGlass.DrawBentoCard(g, cHold, 10f, a);
+            DrawCardHeader(g, cHold, Lang.T("sec.hotkey"), a);
 
-            float bw = (cHold.Width - 32f - 14f) / 3f;
+            RectangleF holdWell = new RectangleF(cHold.X + 16f, cHold.Y + HdrH + 12f, cHold.Width - 32f, cHold.Height - HdrH - 24f);
+            LiquidGlass.DrawRecessedWell(g, holdWell, 8f, a);
+            float hGap = 6f;
+            float hPad = 6f;
+            float bw = (holdWell.Width - hPad * 2f - hGap * 2f) / 3f;
+            float bh = (holdWell.Height - hPad * 2f - hGap) / 2f;
             for (int i = 0; i < Bindings.MainHoldChoices.Length; i++)
             {
                 HoldKind hk = Bindings.MainHoldChoices[i];
                 int col = i % 3;
                 int row = i / 3;
-                RectangleF r = new RectangleF(cHold.X + 16f + col * (bw + 7f), cHold.Y + 40f + row * 44f, bw, 36f);
-                DrawPill(g, "hold:" + hk, r, Lang.HoldName(hk, hk), _settings.MainHold == hk, false, a, hk);
+                RectangleF r = new RectangleF(holdWell.X + hPad + col * (bw + hGap), holdWell.Y + hPad + row * (bh + hGap), bw, bh);
+                DrawKeycapChoice(g, "hold:" + hk, r, Lang.HoldName(hk, hk), _settings.MainHold == hk, a, hk);
             }
 
-            // Volume Step (quick pills + custom inline stepper 1-50%)
-            RectangleF cStep = new RectangleF(body.X + holdW + gap, body.Y, stepW, 146f);
-            LiquidGlass.DrawBentoCard(g, cStep, 12f, a);
-            DrawSectionTitle(g, Lang.T("sec.step"), cStep.X + 16f, cStep.Y + 13f, a);
+            // VOLUME STEP — segmented presets + inline stepper (bottom edges flush with the hotkey well)
+            RectangleF cStep = new RectangleF(body.X + holdW + gap, body.Y, stepW, 168f);
+            LiquidGlass.DrawBentoCard(g, cStep, 10f, a);
+            DrawCardHeader(g, cStep, Lang.T("sec.step"), a);
 
             int[] steps = new int[] { 2, 4, 5, 10 };
-            float qGap = 5f;
-            float sw = (cStep.Width - 32f - qGap * 3f) / 4f;
             bool isQuick = false;
+            string[] stepIds = new string[steps.Length];
+            string[] stepLabels = new string[steps.Length];
+            object[] stepTags = new object[steps.Length];
+            int stepSelIdx = -1;
             for (int i = 0; i < steps.Length; i++)
             {
-                bool sel = (_settings.StepPercent == steps[i]);
-                if (sel) isQuick = true;
-                RectangleF r = new RectangleF(cStep.X + 16f + i * (sw + qGap), cStep.Y + 40f, sw, 36f);
-                DrawPill(g, "step:" + steps[i], r, steps[i] + "%", sel, false, a, steps[i]);
+                stepIds[i] = "step:" + steps[i];
+                stepLabels[i] = steps[i] + "%";
+                stepTags[i] = steps[i];
+                if (_settings.StepPercent == steps[i]) { isQuick = true; stepSelIdx = i; }
             }
-            DrawNumberStepper(g, "step", new RectangleF(cStep.X + 16f, cStep.Y + 84f, cStep.Width - 32f, 36f),
+            float sy = cStep.Y + HdrH + 12f;
+            DrawSegmentedGroup(g, new RectangleF(cStep.X + 16f, sy, cStep.Width - 32f, 44f), stepIds, stepLabels, stepTags, stepSelIdx, a);
+            DrawNumberStepper(g, "step", new RectangleF(cStep.X + 16f, sy + 56f, cStep.Width - 32f, 48f),
                 _settings.StepPercent, !isQuick, false, a);
 
-            // Behavior (3 spacious toggle rows)
-            RectangleF cBeh = new RectangleF(body.X, cHold.Bottom + gap, body.Width, 196f);
-            LiquidGlass.DrawBentoCard(g, cBeh, 12f, a);
-            DrawSectionTitle(g, Lang.T("sec.behavior"), cBeh.X + 16f, cBeh.Y + 13f, a);
-            DrawToggleRow(g, "tog:wheel", cBeh.X + 16f, cBeh.Y + 36f, cBeh.Width - 32f,
-                Lang.T("opt.wheel"), Lang.T("opt.wheel.sub"), _togWheel, a, 50f);
-            DrawDivider(g, cBeh.X + 16f, cBeh.Y + 87f, cBeh.Width - 32f, a);
-            DrawToggleRow(g, "tog:startup", cBeh.X + 16f, cBeh.Y + 88f, cBeh.Width - 32f,
-                Lang.T("opt.startup"), Lang.T("opt.startup.sub"), _togStartup, a, 50f);
-            DrawDivider(g, cBeh.X + 16f, cBeh.Y + 139f, cBeh.Width - 32f, a);
-            DrawToggleRow(g, "tog:pausezero", cBeh.X + 16f, cBeh.Y + 140f, cBeh.Width - 32f,
-                Lang.T("opt.pausezero"), Lang.T("opt.pausezero.sub"), _togPauseZero, a, 50f);
+            // BEHAVIOR — three clean single-line toggle rows (descriptions in "?" hover tooltips)
+            RectangleF cBeh = new RectangleF(body.X, cHold.Bottom + gap, body.Width, HdrH + 4f + 3f * 48f + 4f);
+            LiquidGlass.DrawBentoCard(g, cBeh, 10f, a);
+            DrawCardHeader(g, cBeh, Lang.T("sec.behavior"), a);
+            float ry = cBeh.Y + HdrH + 4f;
+            DrawToggleRow(g, "tog:wheel", cBeh.X + 16f, ry, cBeh.Width - 32f,
+                Lang.T("opt.wheel"), Lang.T("opt.wheel.sub"), _togWheel, a, 47f);
+            DrawDivider(g, cBeh.X + 16f, ry + 47.5f, cBeh.Width - 32f, a);
+            DrawToggleRow(g, "tog:startup", cBeh.X + 16f, ry + 48f, cBeh.Width - 32f,
+                Lang.T("opt.startup"), Lang.T("opt.startup.sub"), _togStartup, a, 47f);
+            DrawDivider(g, cBeh.X + 16f, ry + 95.5f, cBeh.Width - 32f, a);
+            DrawToggleRow(g, "tog:pausezero", cBeh.X + 16f, ry + 96f, cBeh.Width - 32f,
+                Lang.T("opt.pausezero"), Lang.T("opt.pausezero.sub"), _togPauseZero, a, 47f);
 
-            // Language + Reload
-            RectangleF cLang = new RectangleF(body.X, cBeh.Bottom + gap, body.Width, 88f);
-            LiquidGlass.DrawBentoCard(g, cLang, 12f, a);
-            DrawSectionTitle(g, Lang.T("sec.language"), cLang.X + 16f, cLang.Y + 13f, a);
-            DrawPill(g, "lang:de", new RectangleF(cLang.X + 16f, cLang.Y + 38f, 114f, 34f), Lang.T("lang.de"), _settings.Language == "de", false, a, "de");
-            DrawPill(g, "lang:en", new RectangleF(cLang.X + 138f, cLang.Y + 38f, 114f, 34f), Lang.T("lang.en"), _settings.Language == "en", false, a, "en");
-            DrawPill(g, "btn:reload", new RectangleF(cLang.Right - 166f, cLang.Y + 38f, 150f, 34f), Lang.T("btn.reload"), false, false, a, null);
-
-            Gfx.DrawCrispText(g, Lang.T("tip.dock"), _fSub, Color.FromArgb((int)(140 * a), 166, 174, 186), body.X + 2f, body.Bottom - 19f, _dpi);
+            // LANGUAGE — segmented toggle + reload action on the right
+            RectangleF cLang = new RectangleF(body.X, cBeh.Bottom + gap, body.Width, 106f);
+            LiquidGlass.DrawBentoCard(g, cLang, 10f, a);
+            DrawCardHeader(g, cLang, Lang.T("sec.language"), a);
+            float ly = cLang.Y + HdrH + 15f;
+            DrawSegmentedGroup(g, new RectangleF(cLang.X + 16f, ly, 256f, 38f),
+                new string[] { "lang:de", "lang:en" },
+                new string[] { Lang.T("lang.de"), Lang.T("lang.en") },
+                new object[] { "de", "en" },
+                _settings.Language == "de" ? 0 : 1, a);
+            DrawPill(g, "btn:reload", new RectangleF(cLang.Right - 16f - 208f, ly, 208f, 38f), Lang.T("btn.reload"), false, false, a, null);
         }
 
-        private void DrawAppearanceTab(Graphics g, RectangleF body, float a)
+        private void DrawOverlayTab(Graphics g, RectangleF body, float a)
+        {
+            float gap = 12f;
+            float y = body.Y;
+
+            // DISPLAY — four clean single-line toggle rows (descriptions in "?" hover tooltips)
+            RectangleF cDisp = new RectangleF(body.X, y, body.Width, HdrH + 4f + 4f * 40f + 4f);
+            LiquidGlass.DrawBentoCard(g, cDisp, 10f, a);
+            DrawCardHeader(g, cDisp, Lang.T("sec.display"), a);
+            string[] tIds = new string[] { "tog:osd", "tog:alwaysshow", "tog:track", "tog:trackpop" };
+            string[] tTitle = new string[] { Lang.T("opt.osd"), Lang.T("opt.alwaysshow"), Lang.T("opt.track"), Lang.T("opt.trackpop") };
+            string[] tSub = new string[] { Lang.T("opt.osd.sub"), Lang.T("opt.alwaysshow.sub"), Lang.T("opt.track.sub"), Lang.T("opt.trackpop.sub") };
+            float[] tPos = new float[] { _togOsd, _togAlwaysShow, _togTrack, _togTrackPop };
+            for (int i = 0; i < 4; i++)
+            {
+                float ry = cDisp.Y + HdrH + 4f + i * 40f;
+                if (i > 0) DrawDivider(g, cDisp.X + 16f, ry - 0.5f, cDisp.Width - 32f, a);
+                DrawToggleRow(g, tIds[i], cDisp.X + 16f, ry, cDisp.Width - 32f, tTitle[i], tSub[i], tPos[i], a, 39f);
+            }
+            y = cDisp.Bottom + gap;
+
+            // PLAYBACK CONTROLS | PROGRESS & TIME + Extra buttons toggle
+            RectangleF cRev = new RectangleF(body.X, y, body.Width, HdrH + 12f + 32f + 12f + 40f + 4f);
+            LiquidGlass.DrawBentoCard(g, cRev, 10f, a);
+            float halfW = (cRev.Width - 32f - 16f) * 0.5f;
+            float x1 = cRev.X + 16f;
+            float x2 = x1 + halfW + 16f;
+            DrawHeaderTitle(g, x1, cRev.Y + 11f, Lang.T("sec.osdcontrols"), a);
+            DrawHeaderTitle(g, x2, cRev.Y + 11f, Lang.T("sec.osdprogress"), a);
+            DrawHeaderRule(g, cRev, a);
+            DrawRevealModeGroup(g, "ctrlmode:", x1, cRev.Y + HdrH + 12f, halfW, _settings.PlaybackControlsMode, a);
+            DrawRevealModeGroup(g, "progmode:", x2, cRev.Y + HdrH + 12f, halfW, _settings.SongProgressMode, a);
+
+            float exDivY = cRev.Y + HdrH + 54f;
+            DrawDivider(g, cRev.X + 16f, exDivY, cRev.Width - 32f, a);
+            float extraAlpha = (_settings.PlaybackControlsMode == OverlayRevealMode.Off) ? (a * 0.45f) : a;
+            DrawToggleRow(g, "tog:extracontrols", cRev.X + 16f, exDivY + 2f, cRev.Width - 32f,
+                Lang.T("opt.extracontrols"), Lang.T("opt.extracontrols.sub"), _togExtraControls, extraAlpha, 39f);
+            y = cRev.Bottom + gap;
+
+            // SIZE & TIMING — three slider rows
+            RectangleF cTune = new RectangleF(body.X, y, body.Width, HdrH + 12f + 132f + 14f);
+            LiquidGlass.DrawBentoCard(g, cTune, 10f, a);
+            DrawCardHeader(g, cTune, Lang.T("sec.tuning"), a);
+            float by = cTune.Y + HdrH + 12f;
+
+            _sizeRect = DrawSliderRow(g, "slider:size", cTune, by, Lang.T("lbl.size"), _settings.OsdScalePercent + "%",
+                (_settings.OsdScalePercent - 75f) / 75f, a);
+
+            float hideAlpha = _settings.AlwaysShowOverlay ? (a * 0.42f) : a;
+            string hideVal = _settings.AlwaysShowOverlay ? Lang.T("autohide.disabled") : ((_settings.AutoHideMs / 1000f).ToString("0.0") + " s");
+            _hideRect = DrawSliderRow(g, "slider:hide", cTune, by + 46f, Lang.T("lbl.autohide"), hideVal,
+                (_settings.AutoHideMs - 600f) / 4400f, hideAlpha);
+
+            _sensRect = DrawSliderRow(g, "slider:sens", cTune, by + 92f, Lang.T("lbl.sensitivity"), _settings.AudioSensitivityPercent + "%",
+                (_settings.AudioSensitivityPercent - 50f) / 250f, a);
+        }
+
+        private RectangleF DrawSliderRow(Graphics g, string sliderId, RectangleF card, float rowY, string label, string value, float t, float a)
+        {
+            Gfx.DrawCrispText(g, label, _fLabel, Color.FromArgb((int)(255 * a), 235, 235, 238), card.X + 16f, rowY, _dpi);
+            DrawRightValue(g, value, card.Right - 16f, rowY + 1f, a);
+            RectangleF r = new RectangleF(card.X + 16f, rowY + 28f, card.Width - 32f, 5f);
+            DrawSlider(g, sliderId, r, t, a);
+            return r;
+        }
+
+        private void DrawStyleTab(Graphics g, RectangleF body, float a)
         {
             float gap = 10f;
             float y = body.Y;
 
-            // Card 1: Display Toggles (4 clean rows incl. Keep overlay visible)
-            RectangleF c1 = new RectangleF(body.X, y, body.Width, 158f);
-            LiquidGlass.DrawBentoCard(g, c1, 12f, a);
-            DrawToggleRow(g, "tog:osd", c1.X + 16f, c1.Y + 4f, c1.Width - 32f,
-                Lang.T("opt.osd"), Lang.T("opt.osd.sub"), _togOsd, a, 37f);
-            DrawDivider(g, c1.X + 16f, c1.Y + 41f, c1.Width - 32f, a);
-            DrawToggleRow(g, "tog:alwaysshow", c1.X + 16f, c1.Y + 42f, c1.Width - 32f,
-                Lang.T("opt.alwaysshow"), Lang.T("opt.alwaysshow.sub"), _togAlwaysShow, a, 37f);
-            DrawDivider(g, c1.X + 16f, c1.Y + 79f, c1.Width - 32f, a);
-            DrawToggleRow(g, "tog:track", c1.X + 16f, c1.Y + 80f, c1.Width - 32f,
-                Lang.T("opt.track"), Lang.T("opt.track.sub"), _togTrack, a, 37f);
-            DrawDivider(g, c1.X + 16f, c1.Y + 117f, c1.Width - 32f, a);
-            DrawToggleRow(g, "tog:trackpop", c1.X + 16f, c1.Y + 118f, c1.Width - 32f,
-                Lang.T("opt.trackpop"), Lang.T("opt.trackpop.sub"), _togTrackPop, a, 37f);
-            y = c1.Bottom + gap;
-
-            // Card 1b: Playback Controls + Song Progress (3-way Off / Hover / Always)
-            RectangleF cRev = new RectangleF(body.X, y, body.Width, 60f);
-            LiquidGlass.DrawBentoCard(g, cRev, 12f, a);
-            float halfW = (cRev.Width - 32f - 14f) * 0.5f;
-            DrawRevealModeGroup(g, "ctrlmode:", cRev.X + 16f, cRev.Y + 9f, halfW, Lang.T("sec.osdcontrols"), _settings.PlaybackControlsMode, a);
-            DrawRevealModeGroup(g, "progmode:", cRev.X + 16f + halfW + 14f, cRev.Y + 9f, halfW, Lang.T("sec.osdprogress"), _settings.SongProgressMode, a);
-            y = cRev.Bottom + gap;
-
-            // Card 2: 6 Icon Modes (3x2) + Color Mode + Swatches + Hue
-            RectangleF c2 = new RectangleF(body.X, y, body.Width, 132f);
-            LiquidGlass.DrawBentoCard(g, c2, 12f, a);
+            // OVERLAY STYLE | PILL COLOR
+            RectangleF c2 = new RectangleF(body.X, y, body.Width, HdrH + 12f + 66f + 14f);
+            LiquidGlass.DrawBentoCard(g, c2, 10f, a);
 
             float availW = c2.Width - 32f;
             float leftW = availW * 0.64f;
-            float rightW = availW - leftW - 14f;
+            float rightW = availW - leftW - 16f;
+            float gx = c2.X + 16f;
+            float cmX = gx + leftW + 16f;
+            DrawHeaderTitle(g, gx, c2.Y + 11f, Lang.T("sec.iconmode"), a);
+            DrawHeaderTitle(g, cmX, c2.Y + 11f, Lang.T("sec.colormode"), a);
+            DrawHeaderRule(g, c2, a);
 
-            DrawSectionTitle(g, Lang.T("sec.iconmode"), c2.X + 16f, c2.Y + 8f, a);
+            float gy = c2.Y + HdrH + 12f;
             OverlayIconMode[] modes = new OverlayIconMode[]
             {
                 OverlayIconMode.AlbumCover, OverlayIconMode.SpotifyLogo, OverlayIconMode.VolumeKnob,
@@ -1526,47 +2471,77 @@ namespace SpotifyVolumeKnob
             {
                 int col = i % 3;
                 int row = i / 3;
-                RectangleF mr = new RectangleF(c2.X + 16f + col * (iw + 6f), c2.Y + 25f + row * 28f, iw, 24f);
+                RectangleF mr = new RectangleF(gx + col * (iw + 6f), gy + row * 36f, iw, 30f);
                 DrawPill(g, "iconmode:" + modes[i], mr, Lang.T(modeKeys[i]), _settings.IconMode == modes[i], false, a, modes[i]);
             }
 
-            float cmX = c2.X + 16f + leftW + 14f;
-            DrawSectionTitle(g, Lang.T("sec.colormode"), cmX, c2.Y + 8f, a);
-            DrawPill(g, "colormode:cover", new RectangleF(cmX, c2.Y + 25f, rightW, 24f),
+            DrawPill(g, "colormode:cover", new RectangleF(cmX, gy, rightW, 30f),
                 Lang.T("color.cover.short"), _settings.UseCoverColor, false, a, true);
-            DrawPill(g, "colormode:fixed", new RectangleF(cmX, c2.Y + 53f, rightW, 24f),
+            DrawPill(g, "colormode:fixed", new RectangleF(cmX, gy + 36f, rightW, 30f),
                 Lang.T("color.fixed.short"), !_settings.UseCoverColor, false, a, false);
 
             if (_osd.HasCoverColor)
             {
+                float cPress = PressT("colormode:cover");
                 using (SolidBrush db = new SolidBrush(Gfx.A(_osd.CurrentCoverColor, a)))
                 {
-                    g.FillEllipse(db, cmX + 11f, c2.Y + 32.5f, 9f, 9f);
+                    g.FillEllipse(db, cmX + 11f, gy + 10.5f + cPress * 1.0f, 9f, 9f);
                 }
             }
+            y = c2.Bottom + gap;
 
-            // 8 clean matte swatches
+            // FONT — 2x2 radio buttons, each previewing its own embedded typeface
+            RectangleF cFont = new RectangleF(body.X, y, body.Width, HdrH + 10f + 32f + 6f + 32f + 10f);
+            LiquidGlass.DrawBentoCard(g, cFont, 10f, a);
+            DrawCardHeader(g, cFont, Lang.T("sec.font"), a);
+
+            AppFont[] fontChoices = new AppFont[] { AppFont.SpaceGrotesk, AppFont.Doto, AppFont.Oxanium, AppFont.Unbounded };
+            Font[] prevFonts = new Font[] { _fPrevSpace, _fPrevDoto, _fPrevOxanium, _fPrevUnbounded };
+            float fw = (availW - 8f) * 0.5f;
+            float fy = cFont.Y + HdrH + 10f;
+            for (int i = 0; i < fontChoices.Length; i++)
+            {
+                int col = i % 2;
+                int row = i / 2;
+                AppFont af = fontChoices[i];
+                RectangleF fr = new RectangleF(gx + col * (fw + 8f), fy + row * 38f, fw, 32f);
+                DrawFontRadio(g, "font:" + af, fr, Lang.T("font." + af), prevFonts[i] ?? _fLabel, _settings.UiFont == af, a, af);
+            }
+            y = cFont.Bottom + gap;
+
+            // ACCENT COLOR — swatches + hue bar
+            RectangleF cAcc = new RectangleF(body.X, y, body.Width, HdrH + 14f + 20f + 18f + 8f + 16f);
+            LiquidGlass.DrawBentoCard(g, cAcc, 10f, a);
+            DrawCardHeader(g, cAcc, Lang.T("sec.accent"), a);
+
+            float swY = cAcc.Y + HdrH + 14f;
             float swSize = 20f;
             float swSpace = (availW - swSize) / (AccentSwatches.Length - 1);
             for (int i = 0; i < AccentSwatches.Length; i++)
             {
                 Color sw = AccentSwatches[i];
-                RectangleF r = new RectangleF(c2.X + 16f + i * swSpace, c2.Y + 84f, swSize, swSize);
+                RectangleF r = new RectangleF(gx + i * swSpace, swY, swSize, swSize);
                 string sid = "swatch:" + i;
                 _hits.Add(new HitItem(sid, r, sw));
                 bool sel = !_settings.UseCoverColor && ColorDist(sw, _settings.Accent) < 12;
-                if (sel || _hoveredId == sid)
+                float hovT = HoverT(sid);
+                float hovSp = HoverSpring(sid);
+                float pressT = PressT(sid);
+                float grow = hovSp * 2.2f - pressT * 2.0f;
+                RectangleF dr = Gfx.Inset(r, -grow);
+
+                float ringStrength = sel ? 1f : (hovT * 0.55f);
+                if (ringStrength > 0.02f)
                 {
-                    using (Pen rp = new Pen(Color.FromArgb((int)((sel ? 235 : 120) * a), 255, 255, 255), sel ? 1.8f : 1.2f))
+                    using (Pen rp = new Pen(Color.FromArgb(Gfx.Clamp((int)(235 * ringStrength * a), 0, 255), 255, 255, 255), sel ? 1.8f : 1.3f))
                     {
-                        g.DrawEllipse(rp, Gfx.Inset(r, -2.5f));
+                        g.DrawEllipse(rp, Gfx.Inset(dr, -2.5f));
                     }
                 }
-                LiquidGlass.DrawOrb(g, r, sw, _settings.UseCoverColor ? (a * 0.55f) : a);
+                LiquidGlass.DrawOrb(g, dr, sw, _settings.UseCoverColor ? (a * (0.55f + 0.35f * hovT)) : a);
             }
 
-            // Clean slim hue bar
-            _hueRect = new RectangleF(c2.X + 16f, c2.Y + 113f, availW, 8f);
+            _hueRect = new RectangleF(gx, swY + swSize + 18f, availW, 8f);
             using (GraphicsPath hp = Gfx.RoundRect(_hueRect, 4f))
             using (LinearGradientBrush hb = new LinearGradientBrush(Gfx.Inset(_hueRect, -1f), Color.Red, Color.Red, 0f))
             {
@@ -1586,45 +2561,28 @@ namespace SpotifyVolumeKnob
                 g.FillPath(hb, hp);
             }
             float htx = _hueRect.X + (_currentHue / 360f) * _hueRect.Width;
-            LiquidGlass.DrawThumb(g, new RectangleF(htx - 6.5f, _hueRect.Y - 2.5f, 13f, 13f), a);
-            y = c2.Bottom + gap;
-
-            // Card 3: Bottom split (Size + Auto-hide | Mini-Screen Pad)
-            float bH = body.Bottom - y;
-            float leftCardW = body.Width * 0.45f;
-            float rightCardW = body.Width - leftCardW - gap;
-
-            RectangleF cTune = new RectangleF(body.X, y, leftCardW, bH);
-            LiquidGlass.DrawBentoCard(g, cTune, 12f, a);
-
-            DrawSectionTitle(g, Lang.T("sec.size"), cTune.X + 16f, cTune.Y + 10f, a);
-            DrawRightValue(g, _settings.OsdScalePercent + "%", cTune.Right - 16f, cTune.Y + 9f, a);
-            _sizeRect = new RectangleF(cTune.X + 16f, cTune.Y + 30f, cTune.Width - 32f, 5f);
-            DrawSlider(g, _sizeRect, (_settings.OsdScalePercent - 75f) / 75f, a);
-
-            float hideAlpha = _settings.AlwaysShowOverlay ? (a * 0.42f) : a;
-            DrawSectionTitle(g, Lang.T("sec.autohide"), cTune.X + 16f, cTune.Y + 49f, hideAlpha);
-            string hideVal = _settings.AlwaysShowOverlay ? Lang.T("autohide.disabled") : ((_settings.AutoHideMs / 1000f).ToString("0.0") + " s");
-            DrawRightValue(g, hideVal, cTune.Right - 16f, cTune.Y + 48f, hideAlpha);
-            _hideRect = new RectangleF(cTune.X + 16f, cTune.Y + 69f, cTune.Width - 32f, 5f);
-            DrawSlider(g, _hideRect, (_settings.AutoHideMs - 600f) / 4400f, hideAlpha);
-
-            DrawSectionTitle(g, Lang.T("sec.sensitivity"), cTune.X + 16f, cTune.Y + 89f, a);
-            DrawRightValue(g, _settings.AudioSensitivityPercent + "%", cTune.Right - 16f, cTune.Y + 88f, a);
-            _sensRect = new RectangleF(cTune.X + 16f, cTune.Y + 110f, cTune.Width - 32f, 5f);
-            DrawSlider(g, _sensRect, (_settings.AudioSensitivityPercent - 50f) / 250f, a);
-
-            RectangleF cPos = new RectangleF(body.X + leftCardW + gap, y, rightCardW, bH);
-            LiquidGlass.DrawBentoCard(g, cPos, 12f, a);
-
-            _miniScreenRect = new RectangleF(cPos.X + 14f, cPos.Y + 10f, cPos.Width - 28f, Math.Max(46f, bH - 50f));
-            using (GraphicsPath msp = Gfx.RoundRect(_miniScreenRect, 8f))
-            using (SolidBrush msb = new SolidBrush(Color.FromArgb((int)(88 * a), 0, 0, 0)))
-            using (Pen mspen = new Pen(Color.FromArgb((int)(34 * a), 255, 255, 255), 1f))
+            float hty = _hueRect.Y + _hueRect.Height * 0.5f;
+            float hueDrag = (_activeDrag == "hue") ? 1f : 0f;
+            float hueHov = Math.Max(HoverT("slider:hue"), hueDrag);
+            float hueRad = 6.5f + hueHov * 1.2f + hueDrag * 0.6f;
+            if (hueHov > 0.02f)
             {
-                g.FillPath(msb, msp);
-                g.DrawPath(mspen, msp);
+                using (SolidBrush halo = new SolidBrush(Gfx.WithA(_accentShown, Gfx.Clamp((int)((hueHov * 56f + hueDrag * 44f) * a), 0, 255))))
+                {
+                    float hr = hueRad + 3.5f;
+                    g.FillEllipse(halo, htx - hr, hty - hr, hr * 2f, hr * 2f);
+                }
             }
+            LiquidGlass.DrawThumb(g, new RectangleF(htx - hueRad, hty - hueRad, hueRad * 2f, hueRad * 2f), a);
+            y = cAcc.Bottom + gap;
+
+            // POSITION — mini screen on the left, actions on the right
+            RectangleF cPos = new RectangleF(body.X, y, body.Width, HdrH + 12f + 136f + 14f);
+            LiquidGlass.DrawBentoCard(g, cPos, 10f, a);
+            DrawCardHeader(g, cPos, Lang.T("sec.position"), a);
+
+            _miniScreenRect = new RectangleF(cPos.X + 16f, cPos.Y + HdrH + 12f, 330f, 136f);
+            LiquidGlass.DrawRecessedWell(g, _miniScreenRect, 8f, a);
 
             OsdSnapPreset[] snaps = new OsdSnapPreset[]
             {
@@ -1639,10 +2597,12 @@ namespace SpotifyVolumeKnob
                 float dy = _miniScreenRect.Y + ny * _miniScreenRect.Height;
                 string sid = "snap:" + snaps[i];
                 _hits.Add(new HitItem(sid, new RectangleF(dx - 9f, dy - 9f, 18f, 18f), snaps[i]));
-                bool hov = _hoveredId == sid;
-                using (SolidBrush db = new SolidBrush(Color.FromArgb((int)((hov ? 235 : 80) * a), 255, 255, 255)))
+                float sHov = HoverT(sid);
+                float sSp = HoverSpring(sid);
+                int dAlpha = Gfx.Clamp((int)((80f + 165f * sHov) * a), 0, 255);
+                using (SolidBrush db = new SolidBrush(Color.FromArgb(dAlpha, 255, 255, 255)))
                 {
-                    float rad = hov ? 3.8f : 2.3f;
+                    float rad = 2.3f + sSp * 1.85f;
                     g.FillEllipse(db, dx - rad, dy - rad, rad * 2f, rad * 2f);
                 }
             }
@@ -1652,60 +2612,288 @@ namespace SpotifyVolumeKnob
             Size cs = _osd.CardPixelSize;
             float px = Gfx.Clamp01((cp.X - wa.Left) / (float)Math.Max(1, wa.Width - cs.Width));
             float py = Gfx.Clamp01((cp.Y - wa.Top) / (float)Math.Max(1, wa.Height - cs.Height));
-            float mpW = 34f, mpH = 11f;
+            if (!_miniPillInit) { _miniPillX = px; _miniPillY = py; _miniPillInit = true; }
+            float mpW = 40f, mpH = 12f;
             RectangleF miniPill = new RectangleF(
-                _miniScreenRect.X + 8f + px * (_miniScreenRect.Width - mpW - 16f),
-                _miniScreenRect.Y + 8f + py * (_miniScreenRect.Height - mpH - 16f),
+                _miniScreenRect.X + 8f + _miniPillX * (_miniScreenRect.Width - mpW - 16f),
+                _miniScreenRect.Y + 8f + _miniPillY * (_miniScreenRect.Height - mpH - 16f),
                 mpW, mpH);
-            using (GraphicsPath mpp = Gfx.RoundRect(miniPill, 5.5f))
+            using (GraphicsPath mpp = Gfx.RoundRect(miniPill, 6f))
             using (SolidBrush mpb = new SolidBrush(Gfx.A(_accentShown, a)))
             {
                 g.FillPath(mpb, mpp);
             }
 
-            float btnY = _miniScreenRect.Bottom + 8f;
-            float btnAvail = cPos.Width - 28f - 8f;
-            float btnW = btnAvail * 0.49f;
-            float rstW = btnAvail - btnW;
-            DrawPill(g, "btn:reposition", new RectangleF(cPos.X + 14f, btnY, btnW, 24f), Lang.T("btn.move"), false, true, a, null);
-            DrawPill(g, "btn:resetpos", new RectangleF(cPos.X + 14f + btnW + 8f, btnY, rstW, 24f), Lang.T("btn.reset"), false, false, a, null);
+            float colX = _miniScreenRect.Right + 16f;
+            float colW = cPos.Right - 16f - colX;
+            DrawPill(g, "btn:reposition", new RectangleF(colX, _miniScreenRect.Y, colW, 36f), Lang.T("btn.move"), false, true, a, null);
+            DrawPill(g, "btn:resetpos", new RectangleF(colX, _miniScreenRect.Y + 44f, colW, 36f), Lang.T("btn.reset"), false, false, a, null);
         }
 
-        private void DrawRevealModeGroup(Graphics g, string idPrefix, float x, float y, float w, string title, OverlayRevealMode current, float a)
+        private void DrawFontRadio(Graphics g, string id, RectangleF r, string label, Font previewFont, bool selected, float a, AppFont tag)
         {
-            DrawSectionTitle(g, title, x, y, a);
-            OverlayRevealMode[] vals = new OverlayRevealMode[] { OverlayRevealMode.Off, OverlayRevealMode.Hover, OverlayRevealMode.Always };
-            string[] keys = new string[] { "reveal.off", "reveal.hover", "reveal.always" };
-            float gap = 5f;
-            float pw = (w - gap * 2f) / 3f;
-            for (int i = 0; i < 3; i++)
+            _hits.Add(new HitItem(id, r, tag));
+            float hovT = HoverT(id);
+            float hovSp = HoverSpring(id);
+            float pressT = PressT(id);
+            float grow = hovSp * 0.9f - pressT * 1.1f;
+            RectangleF dr = Gfx.Inset(new RectangleF(r.X, r.Y + pressT * 0.4f, r.Width, r.Height), -grow);
+
+            Color fill = selected
+                ? Gfx.Lerp(Color.FromArgb(255, 42, 42, 51), Color.FromArgb(255, 50, 50, 61), hovT)
+                : Gfx.Lerp(Color.FromArgb(255, 22, 22, 27), Color.FromArgb(255, 34, 34, 42), hovT);
+            Color border = selected
+                ? Gfx.Lerp(Color.FromArgb(255, 86, 86, 102), Color.FromArgb(255, 114, 114, 132), hovT)
+                : Gfx.Lerp(Color.FromArgb(255, 40, 40, 48), Color.FromArgb(255, 64, 64, 76), hovT);
+
+            using (GraphicsPath bp = Gfx.RoundRect(dr, 7f))
+            using (SolidBrush fb = new SolidBrush(Gfx.A(fill, a)))
+            using (Pen bpPen = new Pen(Gfx.A(border, a), 1f))
             {
-                RectangleF pr = new RectangleF(x + i * (pw + gap), y + 18f, pw, 24f);
-                DrawPill(g, idPrefix + vals[i], pr, Lang.T(keys[i]), current == vals[i], false, a, vals[i]);
+                g.FillPath(fb, bp);
+                g.DrawPath(bpPen, bp);
+            }
+            DrawButtonPulses(g, id, dr, 7f, a);
+
+            // Crisp matte radio indicator (accent ring + centered inner dot when active)
+            float rad = 7f;
+            float cx = dr.X + 18f;
+            float cy = dr.Y + dr.Height * 0.5f;
+            RectangleF outerR = new RectangleF(cx - rad, cy - rad, rad * 2f, rad * 2f);
+            Color ringCol = selected
+                ? _accentShown
+                : Gfx.Lerp(Color.FromArgb(255, 92, 92, 106), Color.FromArgb(255, 168, 168, 182), hovT);
+            using (SolidBrush rb = new SolidBrush(Gfx.A(Color.FromArgb(255, 17, 17, 20), a)))
+            using (Pen rp = new Pen(Gfx.A(ringCol, a), selected ? 1.7f : 1.3f))
+            {
+                g.FillEllipse(rb, outerR);
+                g.DrawEllipse(rp, outerR);
+            }
+            if (selected)
+            {
+                float dotRad = 3.25f + hovSp * 0.4f - pressT * 0.5f;
+                using (SolidBrush db = new SolidBrush(Gfx.A(_accentShown, a)))
+                {
+                    g.FillEllipse(db, cx - dotRad, cy - dotRad, dotRad * 2f, dotRad * 2f);
+                }
+            }
+
+            Color textCol = selected
+                ? Color.FromArgb((int)(255 * a), 255, 255, 255)
+                : Gfx.A(Gfx.Lerp(Color.FromArgb(255, 186, 186, 196), Color.White, hovT), a);
+            RectangleF textR = new RectangleF(cx + rad + 10f, dr.Y, dr.Right - (cx + rad + 18f), dr.Height);
+            float textScale = 1f + hovSp * 0.055f - pressT * 0.05f;
+            using (StringFormat lsf = LeftMiddleFormat())
+            {
+                Gfx.DrawScaledText(g, label, previewFont, textCol, textR, _dpi, lsf, textScale);
+            }
+        }
+
+        private void DrawRevealModeGroup(Graphics g, string idPrefix, float x, float y, float w, OverlayRevealMode current, float a)
+        {
+            OverlayRevealMode[] vals = new OverlayRevealMode[] { OverlayRevealMode.Off, OverlayRevealMode.Hover, OverlayRevealMode.Always };
+            string[] ids = new string[] { idPrefix + vals[0], idPrefix + vals[1], idPrefix + vals[2] };
+            string[] labels = new string[] { Lang.T("reveal.off"), Lang.T("reveal.hover"), Lang.T("reveal.always") };
+            object[] tags = new object[] { vals[0], vals[1], vals[2] };
+            int selIdx = Array.IndexOf(vals, current);
+            DrawSegmentedGroup(g, new RectangleF(x, y, w, 32f), ids, labels, tags, selIdx, a);
+        }
+
+        private void DrawSegmentedGroup(Graphics g, RectangleF track, string[] ids, string[] labels, object[] tags, int selectedIdx, float a)
+        {
+            int count = ids.Length;
+            if (count <= 0) return;
+
+            LiquidGlass.DrawRecessedWell(g, track, 8f, a);
+
+            string first = ids[0];
+            int colon = first.IndexOf(':');
+            string groupKey = colon > 0 ? first.Substring(0, colon) : first;
+            SegState seg;
+            if (!_segStates.TryGetValue(groupKey, out seg))
+            {
+                seg = new SegState();
+                seg.Pos = selectedIdx >= 0 ? selectedIdx : 0f;
+                seg.Target = seg.Pos;
+                seg.Alpha = selectedIdx >= 0 ? 1f : 0f;
+                seg.TargetVisible = selectedIdx >= 0;
+                _segStates[groupKey] = seg;
+            }
+            else
+            {
+                bool changed = false;
+                if (selectedIdx >= 0)
+                {
+                    if (!seg.TargetVisible && seg.Alpha < 0.05f) { seg.Pos = selectedIdx; seg.Vel = 0f; }
+                    if (Math.Abs(seg.Target - selectedIdx) > 0.001f || !seg.TargetVisible) changed = true;
+                    seg.Target = selectedIdx;
+                    seg.TargetVisible = true;
+                }
+                else
+                {
+                    if (seg.TargetVisible) changed = true;
+                    seg.TargetVisible = false;
+                }
+                if (changed) StartLoop();
+            }
+
+            float pad = 3f;
+            float segW = (track.Width - pad * 2f) / count;
+            float segH = track.Height - pad * 2f;
+
+            // Hairline dividers gracefully fade as the sliding selection pill glides across them
+            for (int i = 1; i < count; i++)
+            {
+                float dist = Math.Abs(seg.Pos - (i - 0.5f));
+                float vis = seg.Alpha > 0.01f ? Gfx.Clamp01((dist - 0.45f) * 2.2f) : 1f;
+                vis = 1f - seg.Alpha * (1f - vis);
+                if (vis <= 0.02f) continue;
+                float dx = track.X + pad + i * segW;
+                using (Pen sp = new Pen(Color.FromArgb(Gfx.Clamp((int)(255 * vis * a), 0, 255), 38, 38, 45), 1f))
+                {
+                    g.DrawLine(sp, dx, track.Y + 8f, dx, track.Bottom - 8f);
+                }
+            }
+
+            // Register hitboxes and draw subtle hover washes under unselected segments
+            for (int i = 0; i < count; i++)
+            {
+                RectangleF sr = new RectangleF(track.X + pad + i * segW, track.Y + pad, segW, segH);
+                _hits.Add(new HitItem(ids[i], sr, tags[i]));
+                float selBlend = seg.Alpha * Gfx.Clamp01(1f - Math.Abs(seg.Pos - i));
+                float hovT = HoverT(ids[i]) * (1f - selBlend);
+                if (hovT > 0.01f)
+                {
+                    RectangleF hcap = new RectangleF(sr.X + 1f, sr.Y, sr.Width - 2f, sr.Height);
+                    using (GraphicsPath hp = Gfx.RoundRect(hcap, 6f))
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(255 * hovT * a), 0, 255), 31, 31, 37)))
+                    {
+                        g.FillPath(hb, hp);
+                    }
+                }
+                DrawButtonPulses(g, ids[i], new RectangleF(sr.X + 1f, sr.Y, sr.Width - 2f, sr.Height), 6f, a);
+            }
+
+            // Spring-gliding elevated selection cap (elastic motion stretch + hover grow + press shrink)
+            if (seg.Alpha > 0.01f)
+            {
+                float capX = track.X + pad + seg.Pos * segW + 1f;
+                float selHov = (selectedIdx >= 0 && selectedIdx < count) ? HoverT(ids[selectedIdx]) : 0f;
+                float selHovSp = (selectedIdx >= 0 && selectedIdx < count) ? HoverSpring(ids[selectedIdx]) : 0f;
+                float selPress = (selectedIdx >= 0 && selectedIdx < count) ? PressT(ids[selectedIdx]) : 0f;
+                float velStretch = Math.Min(2.0f, Math.Abs(seg.Vel) * 0.14f);
+                float growX = selHovSp * 0.8f - selPress * 1.2f + velStretch;
+                float growY = selHovSp * 0.6f - selPress * 1.1f - velStretch * 0.45f;
+                RectangleF cap = new RectangleF(
+                    capX - growX,
+                    track.Y + pad - growY + selPress * 0.5f,
+                    (segW - 2f) + growX * 2f,
+                    segH + growY * 2f);
+                Color capFill = Gfx.Lerp(Color.FromArgb(255, 54, 54, 64), Color.FromArgb(255, 65, 65, 77), selHov);
+                float ca = seg.Alpha * a;
+                using (GraphicsPath cp = Gfx.RoundRect(cap, 6f))
+                using (SolidBrush cb = new SolidBrush(Gfx.A(capFill, ca)))
+                using (Pen cpen = new Pen(Gfx.A(Gfx.Lerp(Color.FromArgb(255, 90, 90, 104), Color.FromArgb(255, 114, 114, 132), selHov), ca), 1f))
+                {
+                    g.FillPath(cb, cp);
+                    g.DrawPath(cpen, cp);
+                }
+                if (selectedIdx >= 0 && selectedIdx < count)
+                {
+                    DrawButtonPulses(g, ids[selectedIdx], cap, 6f, ca);
+                }
+            }
+
+            // Crisp centered labels grow & brighten pure white on hover, shrink slightly on press
+            for (int i = 0; i < count; i++)
+            {
+                RectangleF sr = new RectangleF(track.X + pad + i * segW, track.Y + pad, segW, segH);
+                float selBlend = seg.Alpha * Gfx.Clamp01(1f - Math.Abs(seg.Pos - i));
+                float hovT = HoverT(ids[i]);
+                float hovSp = HoverSpring(ids[i]);
+                float pressT = PressT(ids[i]);
+                Color baseCol = Gfx.Lerp(Color.FromArgb(255, 166, 166, 176), Color.White, hovT);
+                Color tc = Gfx.A(Gfx.Lerp(baseCol, Color.White, selBlend), a);
+                RectangleF tr = new RectangleF(sr.X, sr.Y + pressT * 0.5f, sr.Width, sr.Height);
+                float textScale = 1f + hovSp * 0.11f - pressT * 0.10f;
+                using (StringFormat sf = CenterFormat())
+                {
+                    Gfx.DrawScaledText(g, labels[i], (selBlend > 0.5f) ? _fPillSel : _fPill, tc, tr, _dpi, sf, textScale);
+                }
+            }
+        }
+
+        private void DrawKeycapChoice(Graphics g, string id, RectangleF r, string text, bool selected, float a, object tag)
+        {
+            _hits.Add(new HitItem(id, r, tag));
+            float hovT = HoverT(id);
+            float hovSp = HoverSpring(id);
+            float pressT = PressT(id);
+            float yShift = pressT * 1.3f - hovT * 0.45f * (1f - pressT);
+            float grow = hovSp * 1.15f - pressT * 1.35f;
+            RectangleF dr = Gfx.Inset(new RectangleF(r.X, r.Y + yShift, r.Width, r.Height), -grow);
+
+            // Physical mechanical bottom lip compresses cleanly when pressed
+            float lipOffset = Math.Max(0.2f, 1.5f - pressT * 1.2f + hovT * 0.35f * (1f - pressT));
+            using (GraphicsPath lip = Gfx.RoundRect(new RectangleF(dr.X, dr.Y + lipOffset, dr.Width, dr.Height), 6.5f))
+            using (SolidBrush lb = new SolidBrush(Color.FromArgb((int)((selected ? 125 : 95) * a), 0, 0, 0)))
+            {
+                g.FillPath(lb, lip);
+            }
+
+            Color fill = selected
+                ? Gfx.Lerp(Color.FromArgb(255, 54, 54, 64), Color.FromArgb(255, 66, 66, 78), hovT)
+                : Gfx.Lerp(Color.FromArgb(255, 29, 29, 34), Color.FromArgb(255, 43, 43, 52), hovT);
+            Color border = selected
+                ? Gfx.Lerp(Color.FromArgb(255, 92, 92, 106), Color.FromArgb(255, 118, 118, 136), hovT)
+                : Gfx.Lerp(Color.FromArgb(255, 42, 42, 50), Color.FromArgb(255, 68, 68, 82), hovT);
+            Color textCol = selected
+                ? Color.White
+                : Gfx.Lerp(Color.FromArgb(255, 178, 178, 188), Color.White, hovT);
+
+            using (GraphicsPath p = Gfx.RoundRect(dr, 6.5f))
+            using (SolidBrush fb = new SolidBrush(Gfx.A(fill, a)))
+            using (Pen bp = new Pen(Gfx.A(border, a), 1f))
+            {
+                g.FillPath(fb, p);
+                g.DrawPath(bp, p);
+            }
+            DrawButtonPulses(g, id, dr, 6.5f, a);
+
+            float textScale = 1f + hovSp * 0.105f - pressT * 0.095f;
+            using (StringFormat sf = CenterFormat())
+            {
+                Gfx.DrawScaledText(g, text, selected ? _fPillSel : _fPill, Gfx.A(textCol, a), dr, _dpi, sf, textScale);
             }
         }
 
         private void DrawControlsTab(Graphics g, RectangleF body, float a)
         {
-            // Top bar with Custom Presets mode toggle
-            RectangleF modeBar = new RectangleF(body.X, body.Y, body.Width, 42f);
+            // Top bar with Custom Volume Presets mode toggle
+            RectangleF modeBar = new RectangleF(body.X, body.Y, body.Width, 44f);
             LiquidGlass.DrawBentoCard(g, modeBar, 10f, a);
             _hits.Add(new HitItem("tog:custompresets", modeBar, null));
-            Gfx.DrawCrispText(g, Lang.T("ctl.custompresets"), _fLabel, Color.FromArgb((int)(242 * a), 242, 244, 248), modeBar.X + 16f, modeBar.Y + 12f, _dpi);
-            float lblW = Gfx.MeasureCrispWidth(g, Lang.T("ctl.custompresets"), _fLabel, _dpi);
-            Gfx.DrawCrispText(g, Lang.T("ctl.custompresets.hint"), _fSub, Color.FromArgb((int)(148 * a), 166, 172, 184), modeBar.X + 28f + lblW, modeBar.Y + 14f, _dpi);
-            RectangleF tr = new RectangleF(modeBar.Right - 54f, modeBar.Y + 10f, 40f, 22f);
-            Color track = Gfx.Lerp(Color.FromArgb((int)(38 * a), 255, 255, 255), Gfx.A(_accentShown, a), _togCustomPresets);
-            using (GraphicsPath tp = Gfx.RoundRect(tr, 11f))
-            using (SolidBrush tb = new SolidBrush(track)) g.FillPath(tb, tp);
-            float ks = 16f;
-            float kx = tr.X + 3f + _togCustomPresets * (tr.Width - ks - 6f);
-            LiquidGlass.DrawThumb(g, new RectangleF(kx, tr.Y + 3f, ks, ks), a);
+            float cpHov = HoverT("tog:custompresets");
+            if (cpHov > 0.01f)
+            {
+                using (GraphicsPath hp = Gfx.RoundRect(Gfx.Inset(modeBar, 1f), 9f))
+                using (SolidBrush hb = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(14 * cpHov * a), 0, 255), 255, 255, 255)))
+                {
+                    g.FillPath(hb, hp);
+                }
+            }
+            DrawButtonPulses(g, "tog:custompresets", modeBar, 10f, a);
+            using (StringFormat lsf = LeftMiddleFormat())
+            {
+                Gfx.DrawCrispText(g, Lang.T("ctl.custompresets"), _fLabel, Gfx.A(Gfx.Lerp(Color.FromArgb(255, 235, 235, 238), Color.White, cpHov), a), new RectangleF(modeBar.X + 16f, modeBar.Y, modeBar.Width - 80f, modeBar.Height), _dpi, lsf);
+            }
+            RectangleF tr = new RectangleF(modeBar.Right - 54f, modeBar.Y + 11f, 40f, 22f);
+            DrawToggleSwitch(g, tr, _togCustomPresets, cpHov, PressT("tog:custompresets"), a);
 
-            RectangleF listPane = new RectangleF(body.X, modeBar.Bottom + 10f, body.Width, body.Height - 52f - 42f);
-            LiquidGlass.DrawBentoCard(g, listPane, 12f, a);
+            RectangleF listPane = new RectangleF(body.X, modeBar.Bottom + 10f, body.Width, body.Height - 54f - 44f);
+            LiquidGlass.DrawBentoCard(g, listPane, 10f, a);
 
-            float rowH = 44f;
+            float rowH = 46f;
             float totalH = Bindings.AllActions.Length * rowH + 10f;
             _maxScroll = Math.Max(0f, totalH - listPane.Height);
             if (_scrollTarget > _maxScroll) _scrollTarget = _maxScroll;
@@ -1742,72 +2930,452 @@ namespace SpotifyVolumeKnob
             string status = _isRecordingUi ? Lang.T("ctl.recording") : (now < _statusUntilMs ? _statusMessage : null);
             if (!string.IsNullOrEmpty(status))
             {
-                Color sc = _isRecordingUi ? _accentShown : Color.FromArgb(186, 192, 204);
+                Color sc = _isRecordingUi ? _accentShown : Color.FromArgb(255, 160, 160, 170);
                 Gfx.DrawCrispText(g, status, _fSub, Gfx.A(sc, a), body.X + 2f, botY + 8f, _dpi);
             }
 
-            DrawPill(g, "btn:resetctl", new RectangleF(body.Right - 180f, botY, 180f, 30f), Lang.T("ctl.reset"), false, false, a, null);
+            string resetTxt = Lang.T("ctl.reset");
+            float resetW = Math.Max(244f, Gfx.MeasureCrispWidth(g, resetTxt, _fPill, _dpi) + 32f);
+            DrawPill(g, "btn:resetctl", new RectangleF(body.Right - resetW, botY, resetW, 32f), resetTxt, false, false, a, null);
+        }
+
+        // TAB 4 — Archival vertical timeline layout for full version history (Changelog)
+        private void DrawChangelogTab(Graphics g, RectangleF body, float a)
+        {
+            EnsureChangelogEntries();
+            List<ChangelogEntry> entries = _changelogEntries ?? new List<ChangelogEntry>();
+
+            // Quiet summary strip: count left, All releases link right
+            string cntTxt = Lang.F("cl.count", entries.Count);
+            Gfx.DrawCrispText(g, cntTxt, _fBadge, Color.FromArgb((int)(255 * a), 138, 140, 152), body.X + 2f, body.Y + 4f, _dpi);
+
+            string allLbl = Lang.T("cl.all.github");
+            float allW = Gfx.MeasureCrispWidth(g, allLbl, _fSub, _dpi) + 4f;
+            RectangleF allR = new RectangleF(body.Right - allW, body.Y, allW, 22f);
+            _hits.Add(new HitItem("gh:all", allR, ChangelogData.AllReleasesUrl));
+            bool allHov = (_hoveredId == "gh:all");
+            Color allCol = allHov ? Color.White : Gfx.Lerp(Color.FromArgb(255, 194, 200, 214), _accentShown, 0.52f);
+            using (StringFormat rsf = new StringFormat(StringFormat.GenericTypographic))
+            {
+                rsf.FormatFlags |= StringFormatFlags.NoWrap;
+                rsf.Alignment = StringAlignment.Far;
+                rsf.LineAlignment = StringAlignment.Center;
+                Gfx.DrawCrispText(g, allLbl, _fSub, Gfx.A(allCol, a), allR, _dpi, rsf);
+            }
+            if (allHov)
+            {
+                using (Pen up = new Pen(Gfx.WithA(allCol, (int)(200 * a)), 1f))
+                    g.DrawLine(up, allR.X, allR.Bottom - 2f, allR.Right - 1f, allR.Bottom - 2f);
+            }
+
+            RectangleF viewport = new RectangleF(body.X, body.Y + 28f, body.Width, body.Height - 28f);
+            float railX = viewport.X + 10f;
+            float cardX = viewport.X + 28f;
+            float cardW = viewport.Width - 28f - 10f;
+            float pad = 14f;
+            float bulletW = cardW - pad * 2f - 14f;
+
+            float[] heights = new float[entries.Count];
+            float totalH = 0f;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                float ch = 40f;
+                string[] hl = entries[i].Highlights ?? new string[0];
+                for (int j = 0; j < hl.Length; j++)
+                    ch += Math.Max(17f, Gfx.MeasureWrappedHeight(hl[j], _fSub, bulletW, _dpi)) + 5f;
+                ch += 10f;
+                heights[i] = ch;
+                totalH += ch + 12f;
+            }
+            _clMaxScroll = Math.Max(0f, totalH - viewport.Height);
+            if (_clScrollTarget > _clMaxScroll) _clScrollTarget = _clMaxScroll;
+
+            GraphicsState saved = g.Save();
+            g.SetClip(viewport);
+
+            // Continuous thin vertical timeline spine connecting every release
+            if (totalH > 20f)
+            {
+                using (Pen spine = new Pen(Color.FromArgb((int)(255 * a), 42, 42, 50), 1.5f))
+                    g.DrawLine(spine, railX, viewport.Y + 18f - _clScrollY, railX, viewport.Y + totalH - 28f - _clScrollY);
+            }
+
+            float y = viewport.Y - _clScrollY;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                ChangelogEntry e = entries[i];
+                float ch = heights[i];
+                RectangleF er = new RectangleF(cardX, y, cardW, ch);
+                if (er.Bottom >= viewport.Y - 4f && er.Y <= viewport.Bottom + 4f)
+                {
+                    // Timeline milestone dot
+                    float dy = er.Y + 16f;
+                    Color dotCol = e.IsCurrent ? _accentShown : Color.FromArgb(255, 86, 88, 102);
+                    using (SolidBrush halo = new SolidBrush(Color.FromArgb((int)(255 * a), 20, 20, 22)))
+                        g.FillEllipse(halo, railX - 6f, dy - 6f, 12f, 12f);
+                    using (SolidBrush db = new SolidBrush(Gfx.A(dotCol, a)))
+                        g.FillEllipse(db, railX - (e.IsCurrent ? 4.5f : 3.5f), dy - (e.IsCurrent ? 4.5f : 3.5f), e.IsCurrent ? 9f : 7f, e.IsCurrent ? 9f : 7f);
+
+                    LiquidGlass.DrawBentoCard(g, er, 10f, a);
+
+                    float tx = er.X + pad;
+                    Gfx.DrawCrispText(g, e.Tag, _fSection, Color.FromArgb((int)(255 * a), 255, 255, 255), tx, er.Y + 10f, _dpi);
+                    float tw = Gfx.MeasureCrispWidth(g, e.Tag, _fSection, _dpi);
+                    float nx = tx + tw + 10f;
+
+                    if (e.IsCurrent)
+                    {
+                        string curLbl = Lang.T("cl.current");
+                        float cw = Gfx.MeasureCrispWidth(g, curLbl, _fBadge, _dpi) + 12f;
+                        RectangleF cb = new RectangleF(nx, er.Y + 8f, cw, 18f);
+                        using (GraphicsPath cp = Gfx.RoundRect(cb, 5f))
+                        using (SolidBrush cf = new SolidBrush(Gfx.WithA(_accentShown, (int)(44 * a))))
+                        using (Pen cr = new Pen(Gfx.WithA(_accentShown, (int)(145 * a)), 1f))
+                        {
+                            g.FillPath(cf, cp);
+                            g.DrawPath(cr, cp);
+                        }
+                        using (StringFormat csf = CenterFormat())
+                            Gfx.DrawCrispText(g, curLbl, _fBadge, Gfx.A(_accentShown, a), cb, _dpi, csf);
+                        nx = cb.Right + 10f;
+                    }
+
+                    if (!string.IsNullOrEmpty(e.DateText))
+                        Gfx.DrawCrispText(g, e.DateText, _fBadge, Color.FromArgb((int)(255 * a), 130, 132, 144), nx, er.Y + 10f, _dpi);
+
+                    string ghTxt = "GitHub ↗";
+                    float ghW = Gfx.MeasureCrispWidth(g, ghTxt, _fBadge, _dpi) + 6f;
+                    RectangleF ghR = new RectangleF(er.Right - pad - ghW, er.Y + 7f, ghW, 20f);
+                    string ghId = "gh:" + e.Tag;
+                    if (ghR.Bottom > viewport.Y && ghR.Y < viewport.Bottom)
+                        _hits.Add(new HitItem(ghId, ghR, e.ReleaseUrl));
+                    bool ghHov = (_hoveredId == ghId);
+                    using (StringFormat rsf = CenterFormat())
+                        Gfx.DrawCrispText(g, ghTxt, _fBadge, Gfx.A(ghHov ? _accentShown : Color.FromArgb(255, 144, 148, 162), a), ghR, _dpi, rsf);
+                    if (ghHov)
+                    {
+                        using (Pen up = new Pen(Gfx.WithA(_accentShown, (int)(190 * a)), 1f))
+                            g.DrawLine(up, ghR.X + 2f, ghR.Bottom - 2f, ghR.Right - 2f, ghR.Bottom - 2f);
+                    }
+
+                    using (Pen rule = new Pen(Color.FromArgb((int)(255 * a), 36, 36, 43), 1f))
+                        g.DrawLine(rule, er.X + 1f, er.Y + 32f, er.Right - 1f, er.Y + 32f);
+
+                    float by = er.Y + 40f;
+                    string[] hl = e.Highlights ?? new string[0];
+                    for (int j = 0; j < hl.Length; j++)
+                    {
+                        float bh = Math.Max(17f, Gfx.MeasureWrappedHeight(hl[j], _fSub, bulletW, _dpi));
+                        using (SolidBrush bdot = new SolidBrush(Gfx.A(e.IsCurrent ? _accentShown : Color.FromArgb(255, 114, 118, 132), a)))
+                            g.FillEllipse(bdot, er.X + pad, by + 6f, 4f, 4f);
+                        Gfx.DrawWrappedText(g, hl[j], _fSub, Color.FromArgb((int)(255 * a), 216, 218, 226),
+                            new RectangleF(er.X + pad + 12f, by, bulletW, bh + 3f), _dpi);
+                        by += bh + 5f;
+                    }
+                }
+                y += ch + 12f;
+            }
+            g.Restore(saved);
+
+            if (_clMaxScroll > 1f)
+            {
+                float barH = Math.Max(28f, viewport.Height * (viewport.Height / (viewport.Height + _clMaxScroll)));
+                float barY = viewport.Y + 4f + (_clScrollY / _clMaxScroll) * (viewport.Height - barH - 8f);
+                using (GraphicsPath bp = Gfx.RoundRect(new RectangleF(viewport.Right - 3f, barY, 3f, barH), 1.5f))
+                using (SolidBrush bb = new SolidBrush(Color.FromArgb((int)(90 * a), 255, 255, 255)))
+                    g.FillPath(bb, bp);
+            }
+        }
+
+        // TAB 5 — Distinct hero update showcase layout for active downloads (What's new)
+        private void DrawWhatsNewTab(Graphics g, RectangleF body, float a)
+        {
+            ChangelogEntry entry = _whatsNewEntry ?? ChangelogData.CreateFromUpdate(_updater != null ? _updater.Available : null);
+            UpdateStatus st = (_updater != null) ? _updater.Status : UpdateStatus.Downloading;
+            bool isErr = (st == UpdateStatus.Error);
+            bool isInst = (st == UpdateStatus.Installing);
+
+            // 1. Hero update banner with live progress bar
+            RectangleF hero = new RectangleF(body.X, body.Y, body.Width, 112f);
+            Color heroBorder = isErr ? Color.FromArgb(255, 200, 74, 74) : Gfx.Lerp(Color.FromArgb(255, 44, 44, 52), _accentShown, 0.42f);
+            using (GraphicsPath hp = Gfx.RoundRect(hero, 12f))
+            using (SolidBrush hb = new SolidBrush(Color.FromArgb((int)(255 * a), 24, 24, 29)))
+            using (Pen hr = new Pen(Gfx.A(heroBorder, a), 1f))
+            {
+                g.FillPath(hb, hp);
+                g.DrawPath(hr, hp);
+            }
+
+            // Accent pill tag ("NEW UPDATE")
+            string tagTxt = Lang.T("cl.newupdate");
+            float tagW = Gfx.MeasureCrispWidth(g, tagTxt, _fBadge, _dpi) + 14f;
+            RectangleF tagR = new RectangleF(hero.X + 18f, hero.Y + 16f, tagW, 20f);
+            Color tagAccent = isErr ? Color.FromArgb(255, 228, 92, 92) : _accentShown;
+            using (GraphicsPath tp = Gfx.RoundRect(tagR, 5f))
+            using (SolidBrush tf = new SolidBrush(Gfx.WithA(tagAccent, (int)(44 * a))))
+            using (Pen tr = new Pen(Gfx.WithA(tagAccent, (int)(150 * a)), 1f))
+            {
+                g.FillPath(tf, tp);
+                g.DrawPath(tr, tp);
+            }
+            using (StringFormat csf = CenterFormat())
+                Gfx.DrawCrispText(g, tagTxt, _fBadge, Gfx.A(tagAccent, a), tagR, _dpi, csf);
+
+            string statusTxt = isErr ? Lang.T("upd.err.short")
+                             : (isInst ? Lang.T("upd.installing")
+                             : Lang.F("upd.downloading", (int)Math.Round(_shownUpdatePct)));
+            float stW = Gfx.MeasureCrispWidth(g, statusTxt, _fSub, _dpi);
+            Gfx.DrawCrispText(g, statusTxt, _fSub, Gfx.A(isErr ? Color.FromArgb(255, 234, 108, 108) : Color.FromArgb(255, 196, 200, 212), a),
+                hero.Right - 18f - stW, hero.Y + 18f, _dpi);
+
+            // Big version headline
+            Gfx.DrawCrispText(g, "SpotiDial " + entry.Tag, _fPageTitle, Color.FromArgb((int)(255 * a), 255, 255, 255), hero.X + 18f, hero.Y + 44f, _dpi);
+
+            // Full-width live progress bar
+            RectangleF pTrack = new RectangleF(hero.X + 18f, hero.Bottom - 24f, hero.Width - 36f, 6f);
+            using (GraphicsPath ptPath = Gfx.RoundRect(pTrack, 3f))
+            using (SolidBrush ptBr = new SolidBrush(Color.FromArgb((int)(255 * a), 38, 38, 46)))
+                g.FillPath(ptBr, ptPath);
+            float frac = Gfx.Clamp01(_shownUpdatePct / 100f);
+            if (frac > 0.01f)
+            {
+                RectangleF pFill = new RectangleF(pTrack.X, pTrack.Y, Math.Max(6f, pTrack.Width * frac), pTrack.Height);
+                using (GraphicsPath pfPath = Gfx.RoundRect(pFill, 3f))
+                using (SolidBrush pfBr = new SolidBrush(Gfx.A(tagAccent, a)))
+                    g.FillPath(pfBr, pfPath);
+            }
+
+            // 2. Numbered feature highlight tiles (distinct from Changelog timeline!)
+            float secY = hero.Bottom + 18f;
+            Gfx.DrawCrispText(g, Lang.T("cl.highlights"), _fSection, Color.FromArgb((int)(255 * a), 255, 255, 255), body.X + 2f, secY, _dpi);
+
+            float footerH = 40f;
+            RectangleF viewport = new RectangleF(body.X, secY + 24f, body.Width, body.Bottom - footerH - (secY + 24f));
+            string[] items = entry.Highlights ?? new string[0];
+            float[] ths = new float[items.Length];
+            float totalH = 0f;
+            float tileTextW = viewport.Width - 68f;
+            for (int i = 0; i < items.Length; i++)
+            {
+                float h = Math.Max(24f, Gfx.MeasureWrappedHeight(items[i], _fLabel, tileTextW, _dpi));
+                ths[i] = h + 24f;
+                totalH += ths[i] + 10f;
+            }
+            _clMaxScroll = Math.Max(0f, totalH - viewport.Height);
+            if (_clScrollTarget > _clMaxScroll) _clScrollTarget = _clMaxScroll;
+
+            GraphicsState saved = g.Save();
+            g.SetClip(viewport);
+            float y = viewport.Y - _clScrollY;
+            for (int i = 0; i < items.Length; i++)
+            {
+                float th = ths[i];
+                RectangleF tr = new RectangleF(viewport.X, y, viewport.Width - (_clMaxScroll > 1f ? 10f : 0f), th);
+                if (tr.Bottom >= viewport.Y - 4f && tr.Y <= viewport.Bottom + 4f)
+                {
+                    LiquidGlass.DrawBentoCard(g, tr, 10f, a);
+                    RectangleF numR = new RectangleF(tr.X + 14f, tr.Y + (tr.Height - 28f) * 0.5f, 28f, 28f);
+                    using (GraphicsPath np = Gfx.RoundRect(numR, 7f))
+                    using (SolidBrush nf = new SolidBrush(Gfx.WithA(_accentShown, (int)(32 * a))))
+                    using (Pen nr = new Pen(Gfx.WithA(_accentShown, (int)(120 * a)), 1f))
+                    {
+                        g.FillPath(nf, np);
+                        g.DrawPath(nr, np);
+                    }
+                    using (StringFormat csf = CenterFormat())
+                        Gfx.DrawCrispText(g, (i + 1).ToString("00"), _fBadge, Gfx.A(_accentShown, a), numR, _dpi, csf);
+
+                    float textH = Math.Max(20f, Gfx.MeasureWrappedHeight(items[i], _fLabel, tileTextW, _dpi));
+                    float textY = tr.Y + (tr.Height - textH) * 0.5f;
+                    Gfx.DrawWrappedText(g, items[i], _fLabel, Color.FromArgb((int)(255 * a), 238, 240, 244),
+                        new RectangleF(numR.Right + 14f, textY, tileTextW, textH + 4f), _dpi);
+                }
+                y += th + 10f;
+            }
+            g.Restore(saved);
+
+            if (_clMaxScroll > 1f)
+            {
+                float barH = Math.Max(28f, viewport.Height * (viewport.Height / (viewport.Height + _clMaxScroll)));
+                float barY = viewport.Y + 4f + (_clScrollY / _clMaxScroll) * (viewport.Height - barH - 8f);
+                using (GraphicsPath bp = Gfx.RoundRect(new RectangleF(viewport.Right - 3f, barY, 3f, barH), 1.5f))
+                using (SolidBrush bb = new SolidBrush(Color.FromArgb((int)(90 * a), 255, 255, 255)))
+                    g.FillPath(bb, bp);
+            }
+
+            // 3. Bottom strip: clickable GitHub link + auto-restart note
+            float fy = body.Bottom - 26f;
+            string ghFull = Lang.T("cl.full.github");
+            float gw = Gfx.MeasureCrispWidth(g, ghFull, _fSub, _dpi) + 4f;
+            RectangleF gr = new RectangleF(body.X + 2f, fy, gw, 24f);
+            _hits.Add(new HitItem("gh:update", gr, entry.ReleaseUrl));
+            bool gHov = (_hoveredId == "gh:update");
+            Color gCol = gHov ? Color.White : Gfx.Lerp(Color.FromArgb(255, 198, 204, 218), _accentShown, 0.55f);
+            using (StringFormat lsf = LeftMiddleFormat())
+                Gfx.DrawCrispText(g, ghFull, _fSub, Gfx.A(gCol, a), gr, _dpi, lsf);
+            if (gHov)
+            {
+                using (Pen up = new Pen(Gfx.WithA(gCol, (int)(200 * a)), 1f))
+                    g.DrawLine(up, gr.X, gr.Bottom - 2f, gr.Right - 2f, gr.Bottom - 2f);
+            }
+
+            string note = Lang.T("cl.autorestart");
+            float nw = Gfx.MeasureCrispWidth(g, note, _fBadge, _dpi);
+            Gfx.DrawCrispText(g, note, _fBadge, Color.FromArgb((int)(255 * a), 130, 134, 146), body.Right - nw, fy + 5f, _dpi);
         }
 
         private void DrawNumberStepper(Graphics g, string targetId, RectangleF r, int value, bool accentActive, bool compact, float a)
         {
-            float btnW = compact ? 22f : 32f;
-            float gap = compact ? 3f : 6f;
-            float valW = Math.Max(36f, r.Width - btnW * 2f - gap * 2f);
+            float rad = compact ? 6.5f : 8f;
+            float btnW = compact ? 24f : 38f;
+            float valW = Math.Max(36f, r.Width - btnW * 2f);
             RectangleF decR = new RectangleF(r.X, r.Y, btnW, r.Height);
-            RectangleF valR = new RectangleF(decR.Right + gap, r.Y, valW, r.Height);
-            RectangleF incR = new RectangleF(valR.Right + gap, r.Y, btnW, r.Height);
+            RectangleF valR = new RectangleF(decR.Right, r.Y, valW, r.Height);
+            RectangleF incR = new RectangleF(valR.Right, r.Y, btnW, r.Height);
 
             bool editing = (_editingNumId == targetId);
-            DrawPill(g, "numdec:" + targetId, decR, "−", false, false, a, null);
+            string decId = "numdec:" + targetId;
+            string editId = "numedit:" + targetId;
+            string incId = "numinc:" + targetId;
+            _hits.Add(new HitItem(decId, decR, null));
+            _hits.Add(new HitItem(editId, valR, targetId));
+            _hits.Add(new HitItem(incId, incR, null));
 
-            _hits.Add(new HitItem("numedit:" + targetId, valR, targetId));
-            bool valHov = (_hoveredId == "numedit:" + targetId);
-            Color bg = editing
-                ? Color.FromArgb((int)(42 * a), _accentShown.R, _accentShown.G, _accentShown.B)
-                : (accentActive
-                    ? Color.FromArgb((int)(28 * a), _accentShown.R, _accentShown.G, _accentShown.B)
-                    : Color.FromArgb((int)((valHov ? 32 : 16) * a), 255, 255, 255));
-            Color border = editing
-                ? Gfx.WithA(_accentShown, (int)(220 * a))
-                : (accentActive
-                    ? Gfx.WithA(_accentShown, (int)(120 * a))
-                    : Color.FromArgb((int)((valHov ? 58 : 28) * a), 255, 255, 255));
+            float decHovT = HoverT(decId);
+            float valHovT = HoverT(editId);
+            float incHovT = HoverT(incId);
+            float decSp = HoverSpring(decId);
+            float incSp = HoverSpring(incId);
+            float decPress = PressT(decId);
+            float incPress = PressT(incId);
+            float flashT = FlashT(targetId);
 
-            using (GraphicsPath vp = Gfx.RoundRect(valR, 7f))
-            using (SolidBrush vb = new SolidBrush(bg))
-            using (Pen vpen = new Pen(border, editing ? 1.25f : 1f))
+            // Unified recessed bar (no separate floating buttons, no loud tinted box)
+            Color wellBg = Color.FromArgb((int)(255 * a), 17, 17, 20);
+            Color baseBorder = editing
+                ? Gfx.WithA(_accentShown, (int)(225 * a))
+                : (accentActive
+                    ? Gfx.WithA(_accentShown, (int)(135 * a))
+                    : Gfx.A(Gfx.Lerp(Color.FromArgb(255, 38, 38, 45), Color.FromArgb(255, 58, 58, 68), valHovT), a));
+            Color border = flashT > 0.01f ? Gfx.Lerp(baseBorder, Gfx.A(_accentShown, a), flashT * 0.9f) : baseBorder;
+
+            GraphicsState st = g.Save();
+            using (GraphicsPath clip = Gfx.RoundRect(r, rad))
             {
-                g.FillPath(vb, vp);
-                g.DrawPath(vpen, vp);
+                g.SetClip(clip, CombineMode.Intersect);
+                using (SolidBrush bgb = new SolidBrush(wellBg)) g.FillRectangle(bgb, r);
+                if (decHovT > 0.01f)
+                {
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(255 * decHovT * a), 0, 255), 35, 35, 42))) g.FillRectangle(hb, decR);
+                }
+                if (incHovT > 0.01f)
+                {
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(255 * incHovT * a), 0, 255), 35, 35, 42))) g.FillRectangle(hb, incR);
+                }
+                if (valHovT > 0.01f && !editing)
+                {
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(255 * valHovT * a), 0, 255), 25, 25, 30))) g.FillRectangle(hb, valR);
+                }
+                if (flashT > 0.01f)
+                {
+                    using (SolidBrush fb = new SolidBrush(Gfx.WithA(_accentShown, Gfx.Clamp((int)(34 * flashT * a), 0, 255)))) g.FillRectangle(fb, valR);
+                }
+                DrawButtonPulses(g, decId, decR, 2f, a);
+                DrawButtonPulses(g, editId, valR, 2f, a);
+                DrawButtonPulses(g, incId, incR, 2f, a);
+                // Crisp vertical hairline dividers
+                using (Pen div = new Pen(Color.FromArgb((int)(255 * a), 36, 36, 43), 1f))
+                {
+                    g.DrawLine(div, decR.Right, r.Y + 6f, decR.Right, r.Bottom - 6f);
+                    g.DrawLine(div, incR.X, r.Y + 6f, incR.X, r.Bottom - 6f);
+                }
+            }
+            g.Restore(st);
+
+            using (GraphicsPath bp = Gfx.RoundRect(r, rad))
+            using (Pen bpen = new Pen(border, (editing || flashT > 0.1f) ? 1.25f : 1f))
+            {
+                g.DrawPath(bpen, bp);
             }
 
-            string text = editing ? ((string.IsNullOrEmpty(_editingNumBuf) ? "" : _editingNumBuf) + "|") : (value + "%");
+            // Crisp animated vector "−" and "+" icons ("+" rotates 90 deg + pops on hover, "−" expands)
+            float arm = compact ? 3.4f : 4.4f;
+            float stroke = compact ? 1.45f : 1.6f;
+
+            Color decCol = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 178, 178, 188), Color.White, decHovT), a);
+            using (Pen dp = new Pen(decCol, stroke))
+            {
+                dp.StartCap = LineCap.Round; dp.EndCap = LineCap.Round;
+                float dcx = decR.X + decR.Width * 0.5f;
+                float dcy = decR.Y + decR.Height * 0.5f + decPress * 0.5f;
+                float dArm = arm * (1f + decSp * 0.22f - decPress * 0.16f);
+                g.DrawLine(dp, dcx - dArm, dcy, dcx + dArm, dcy);
+            }
+
+            Color incCol = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 178, 178, 188), Color.White, incHovT), a);
+            using (Pen ip = new Pen(incCol, stroke))
+            {
+                ip.StartCap = LineCap.Round; ip.EndCap = LineCap.Round;
+                float icx = incR.X + incR.Width * 0.5f;
+                float icy = incR.Y + incR.Height * 0.5f + incPress * 0.5f;
+                GraphicsState ist = g.Save();
+                g.TranslateTransform(icx, icy);
+                g.RotateTransform(incSp * 90f);
+                float isc = 1f + incSp * 0.22f - incPress * 0.16f;
+                g.ScaleTransform(isc, isc);
+                g.DrawLine(ip, -arm, 0f, arm, 0f);
+                g.DrawLine(ip, 0f, -arm, 0f, arm);
+                g.Restore(ist);
+            }
+
             using (StringFormat sf = CenterFormat())
             {
-                Gfx.DrawCrispText(g, text, compact ? _fChip : _fPill, Color.FromArgb((int)(244 * a), 244, 246, 250), valR, _dpi, sf);
+                string text = editing ? ((string.IsNullOrEmpty(_editingNumBuf) ? "" : _editingNumBuf) + "|") : (value + "%");
+                float valSp = HoverSpring(editId);
+                float valPress = PressT(editId);
+                float nudge = NudgeT(targetId);
+                Color baseValCol = (editing || accentActive)
+                    ? Color.FromArgb(255, 245, 245, 247)
+                    : Gfx.Lerp(Color.FromArgb(255, 198, 198, 206), Color.White, valHovT);
+                Color valCol = flashT > 0.01f ? Gfx.Lerp(baseValCol, _accentShown, flashT * 0.75f) : baseValCol;
+                float nudgeX = nudge * 3.5f;
+                float valPop = Math.Min(1f, Math.Abs(nudge) * 1.5f + flashT);
+                float valScale = 1f + valSp * 0.10f + valPop * 0.12f - valPress * 0.08f;
+                RectangleF nudgeValR = new RectangleF(valR.X + nudgeX, valR.Y, valR.Width, valR.Height);
+                Gfx.DrawScaledText(g, text, compact ? _fChip : (accentActive || editing ? _fPillSel : _fPill), Gfx.A(valCol, a), nudgeValR, _dpi, sf, valScale);
             }
-
-            DrawPill(g, "numinc:" + targetId, incR, "+", false, false, a, null);
         }
 
         private void DrawControlRow(Graphics g, RectangleF listPane, ActionKind action, float y, float h, bool divider, float a)
         {
             int presetIdx = AppSettings.PresetIndex(action);
             bool customPreset = (presetIdx >= 0 && _settings.CustomPresetsEnabled);
+            float minChipLeft = listPane.X + 116f;
 
             if (customPreset)
             {
-                Gfx.DrawCrispText(g, Lang.F("ctl.preset.custom", presetIdx + 1), _fLabel, Color.FromArgb((int)(238 * a), 240, 244), listPane.X + 16f, y + 13f, _dpi);
-                RectangleF stepR = new RectangleF(listPane.X + 90f, y + 8f, 104f, 28f);
+                string presetLbl = Lang.F("ctl.preset.custom", presetIdx + 1);
+                Gfx.DrawCrispText(g, presetLbl, _fLabel, Color.FromArgb((int)(255 * a), 235, 235, 238), listPane.X + 16f, y + 12f, _dpi);
+                int defVal = (presetIdx + 1) * 25;
+                int curVal = _settings.GetPresetPercent(action);
+                float stepX = listPane.X + Math.Max(88f, Gfx.MeasureCrispWidth(g, presetLbl, _fLabel, _dpi) + 26f);
+                RectangleF stepR = new RectangleF(stepX, y + 8f, 108f, 28f);
+                string defText = Lang.T("btn.default");
+                float defW = Math.Max(58f, Gfx.MeasureCrispWidth(g, defText, _fChip, _dpi) + 18f);
+                RectangleF defR = new RectangleF(stepR.Right + 6f, y + 8f, defW, 28f);
+                minChipLeft = defR.Right + 8f;
+
                 if (stepR.Bottom > listPane.Y && stepR.Y < listPane.Bottom)
                 {
-                    DrawNumberStepper(g, "preset:" + presetIdx, stepR, _settings.GetPresetPercent(action), true, true, a);
+                    DrawNumberStepper(g, "preset:" + presetIdx, stepR, curVal, true, true, a);
+                    DrawPresetDefaultButton(g, "presetdef:" + presetIdx, defR, defText, curVal != defVal, a);
                 }
             }
             else
             {
-                Gfx.DrawCrispText(g, Lang.ActionName(action), _fLabel, Color.FromArgb((int)(238 * a), 240, 244), listPane.X + 16f, y + 13f, _dpi);
+                string actionLbl = Lang.ActionName(action);
+                minChipLeft = listPane.X + Math.Max(116f, Gfx.MeasureCrispWidth(g, actionLbl, _fLabel, _dpi) + 28f);
+                Gfx.DrawCrispText(g, actionLbl, _fLabel, Color.FromArgb((int)(255 * a), 235, 235, 238), listPane.X + 16f, y + 13f, _dpi);
             }
 
             List<KeyBinding> list = new List<KeyBinding>();
@@ -1827,11 +3395,10 @@ namespace SpotifyVolumeKnob
                 RectangleF addRect = new RectangleF(rightX - addW, chipY, addW, chipH);
                 string addId = "chip:add:" + action;
                 if (addRect.Bottom > listPane.Y && addRect.Y < listPane.Bottom) _hits.Add(new HitItem(addId, addRect, action));
-                DrawKeycap(g, addRect, recAdd ? Lang.T("ctl.press") : "+", recAdd, _hoveredId == addId, a, false, false);
+                DrawKeycap(g, addId, null, addRect, recAdd ? Lang.T("ctl.press") : "+", recAdd, a, false);
                 rightX = addRect.X - 6f;
             }
 
-            float minChipLeft = listPane.X + (customPreset ? 204f : 116f);
             for (int i = list.Count - 1; i >= 0; i--)
             {
                 KeyBinding b = list[i];
@@ -1852,79 +3419,160 @@ namespace SpotifyVolumeKnob
                     _hits.Add(new HitItem(editId, chipRect, b));
                     if (!recThis) _hits.Add(new HitItem(delId, delRect, b));
                 }
-                DrawKeycap(g, chipRect, txt, recThis, _hoveredId == editId, a, !recThis, _hoveredId == delId);
+                DrawKeycap(g, editId, delId, chipRect, txt, recThis, a, !recThis);
                 rightX = chipRect.X - 6f;
             }
 
             if (divider) DrawDivider(g, listPane.X + 14f, y + h - 0.5f, listPane.Width - 28f, a);
         }
 
-        private void DrawKeycap(Graphics g, RectangleF r, string text, bool recording, bool hovered, float a, bool showClose, bool closeHovered)
+        private void DrawPresetDefaultButton(Graphics g, string id, RectangleF r, string text, bool modified, float a)
         {
-            // Tactile physical keycap look (subtle raised surface + 1px bottom lip, zero neon glow)
-            Color bg = recording
-                ? Gfx.WithA(_accentShown, (int)(55 * a))
-                : Color.FromArgb((int)((hovered ? 38 : 22) * a), 255, 255, 255);
-            Color border = recording
-                ? Gfx.WithA(_accentShown, (int)(220 * a))
-                : Color.FromArgb((int)((hovered ? 68 : 34) * a), 255, 255, 255);
+            _hits.Add(new HitItem(id, r, null));
+            float hovT = HoverT(id);
+            float hovSp = HoverSpring(id);
+            float pressT = PressT(id);
+            float flashT = FlashT(id);
+            float grow = hovSp * 1.25f - pressT * 1.45f;
+            RectangleF dr = Gfx.Inset(new RectangleF(r.X, r.Y + pressT * 0.6f, r.Width, r.Height), -grow);
 
-            // Subtle 1px bottom keycap thickness shadow
+            Color fill = modified
+                ? Gfx.Lerp(Color.FromArgb(255, 32, 32, 37), Color.FromArgb(255, 46, 46, 55), hovT)
+                : Gfx.Lerp(Color.FromArgb(255, 23, 23, 27), Color.FromArgb(255, 34, 34, 41), hovT);
+            Color border = modified
+                ? Gfx.Lerp(Color.FromArgb(255, 48, 48, 56), Color.FromArgb(255, 74, 74, 88), hovT)
+                : Gfx.Lerp(Color.FromArgb(255, 36, 36, 43), Color.FromArgb(255, 56, 56, 66), hovT);
+            if (flashT > 0.01f) border = Gfx.Lerp(border, _accentShown, flashT * 0.75f);
+            Color textCol = modified
+                ? Gfx.Lerp(Color.FromArgb(255, 212, 212, 222), Color.White, hovT)
+                : Gfx.Lerp(Color.FromArgb(255, 118, 118, 128), Color.FromArgb(255, 215, 215, 225), hovT);
+
+            using (GraphicsPath p = Gfx.RoundRect(dr, 6.5f))
+            using (SolidBrush fb = new SolidBrush(Gfx.A(fill, a)))
+            using (Pen bp = new Pen(Gfx.A(border, a), 1f))
+            {
+                g.FillPath(fb, p);
+                g.DrawPath(bp, p);
+            }
+            DrawButtonPulses(g, id, dr, 6.5f, a);
+
+            float textScale = 1f + hovSp * 0.115f - pressT * 0.10f;
+            using (StringFormat sf = CenterFormat())
+            {
+                Gfx.DrawScaledText(g, text, _fChip, Gfx.A(textCol, a), dr, _dpi, sf, textScale);
+            }
+        }
+
+        private void DrawKeycap(Graphics g, string id, string delId, RectangleF r, string text, bool recording, float a, bool showClose)
+        {
+            float hovT = HoverT(id);
+            float hovSp = HoverSpring(id);
+            float pressT = PressT(id);
+            bool isPlus = (text == "+" && !recording);
+            float yShift = pressT * 1.3f - hovT * 0.35f * (1f - pressT);
+            float grow = hovSp * (isPlus ? 1.45f : 1.15f) - pressT * (isPlus ? 1.6f : 1.35f);
+            RectangleF dr = Gfx.Inset(new RectangleF(r.X, r.Y + yShift, r.Width, r.Height), -grow);
+
+            float recPulse = recording ? (0.58f + 0.42f * (float)Math.Sin(_clock.Elapsed.TotalSeconds * 5.8)) : 0f;
+
+            // Tactile solid matte hardware keycap (zero neon haze)
+            Color bg = recording
+                ? Color.FromArgb(255, 34, 34, 41)
+                : Gfx.Lerp(Color.FromArgb(255, 32, 32, 37), Color.FromArgb(255, 45, 45, 55), hovT);
+            Color border = recording
+                ? Gfx.WithA(_accentShown, Gfx.Clamp((int)((130f + 115f * recPulse) * a), 0, 255))
+                : Gfx.A(Gfx.Lerp(Color.FromArgb(255, 46, 46, 54), Color.FromArgb(255, 74, 74, 88), hovT), a);
+
             if (!recording)
             {
-                using (GraphicsPath lip = Gfx.RoundRect(new RectangleF(r.X, r.Y + 1.5f, r.Width, r.Height), 6f))
-                using (SolidBrush lb = new SolidBrush(Color.FromArgb((int)(85 * a), 0, 0, 0)))
+                float lipOffset = Math.Max(0.2f, 1.5f - pressT * 1.2f + hovT * 0.3f * (1f - pressT));
+                using (GraphicsPath lip = Gfx.RoundRect(new RectangleF(dr.X, dr.Y + lipOffset, dr.Width, dr.Height), 6f))
+                using (SolidBrush lb = new SolidBrush(Color.FromArgb((int)(110 * a), 0, 0, 0)))
                 {
                     g.FillPath(lb, lip);
                 }
             }
 
-            using (GraphicsPath p = Gfx.RoundRect(r, 6f))
-            using (SolidBrush bb = new SolidBrush(bg))
-            using (Pen bp = new Pen(border, recording ? 1.3f : 1f))
+            using (GraphicsPath p = Gfx.RoundRect(dr, 6f))
+            using (SolidBrush bb = new SolidBrush(Gfx.A(bg, a)))
+            using (Pen bp = new Pen(border, recording ? 1.35f : 1f))
             {
                 g.FillPath(bb, p);
                 g.DrawPath(bp, p);
             }
+            DrawButtonPulses(g, id, dr, 6f, a);
 
-            RectangleF textRect = showClose ? new RectangleF(r.X + 9f, r.Y, r.Width - 25f, r.Height) : r;
+            if (isPlus)
+            {
+                // Vector "+" smoothly rotates 90 deg + grows on hover, shrinks on click
+                float cx = dr.X + dr.Width * 0.5f;
+                float cy = dr.Y + dr.Height * 0.5f;
+                Color plusCol = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 196, 196, 206), Color.White, hovT), a);
+                GraphicsState pst = g.Save();
+                g.TranslateTransform(cx, cy);
+                g.RotateTransform(hovSp * 90f);
+                float sc = 1f + hovSp * 0.22f - pressT * 0.16f;
+                g.ScaleTransform(sc, sc);
+                using (Pen pp = new Pen(plusCol, 1.65f))
+                {
+                    pp.StartCap = LineCap.Round;
+                    pp.EndCap = LineCap.Round;
+                    g.DrawLine(pp, -4.2f, 0f, 4.2f, 0f);
+                    g.DrawLine(pp, 0f, -4.2f, 0f, 4.2f);
+                }
+                g.Restore(pst);
+                return;
+            }
+
+            RectangleF textRect = showClose ? new RectangleF(dr.X + 9f, dr.Y, dr.Width - 25f, dr.Height) : dr;
+            float chipTextScale = 1f + hovSp * 0.085f - pressT * 0.08f;
             using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
             {
                 sf.FormatFlags |= StringFormatFlags.NoWrap;
                 sf.Alignment = showClose ? StringAlignment.Near : StringAlignment.Center;
                 sf.LineAlignment = StringAlignment.Center;
-                Gfx.DrawCrispText(g, text, _fChip, Color.FromArgb((int)(242 * a), 240, 242, 246), textRect, _dpi, sf);
+                Color tc = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 224, 224, 232), Color.White, hovT), a);
+                Gfx.DrawScaledText(g, text, _fChip, tc, textRect, _dpi, sf, chipTextScale);
             }
 
             if (showClose)
             {
-                float cx = r.Right - 10.5f;
-                float cy = r.Y + r.Height * 0.5f;
-                Color xc = closeHovered ? Color.FromArgb((int)(255 * a), 240, 100, 100) : Color.FromArgb((int)(135 * a), 188, 194, 206);
-                using (Pen xp = new Pen(xc, 1.3f))
+                float delHovT = HoverT(delId);
+                float delSp = HoverSpring(delId);
+                float delPress = PressT(delId);
+                float cx = dr.Right - 10.5f;
+                float cy = dr.Y + dr.Height * 0.5f;
+                Color xc = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 124, 124, 134), Color.FromArgb(255, 248, 112, 112), delHovT), a);
+                GraphicsState xst = g.Save();
+                g.TranslateTransform(cx, cy);
+                g.RotateTransform(delSp * 90f);
+                float xsc = 1f + delSp * 0.22f - delPress * 0.16f;
+                g.ScaleTransform(xsc, xsc);
+                using (Pen xp = new Pen(xc, 1.35f))
                 {
                     xp.StartCap = LineCap.Round;
                     xp.EndCap = LineCap.Round;
-                    g.DrawLine(xp, cx - 2.6f, cy - 2.6f, cx + 2.6f, cy + 2.6f);
-                    g.DrawLine(xp, cx + 2.6f, cy - 2.6f, cx - 2.6f, cy + 2.6f);
+                    g.DrawLine(xp, -2.6f, -2.6f, 2.6f, 2.6f);
+                    g.DrawLine(xp, 2.6f, -2.6f, -2.6f, 2.6f);
                 }
+                g.Restore(xst);
             }
         }
 
         private void DrawSectionTitle(Graphics g, string text, float x, float y, float a)
         {
-            Gfx.DrawCrispText(g, text, _fSection, Color.FromArgb((int)(246 * a), 236, 240, 248), x, y, _dpi);
+            Gfx.DrawCrispText(g, text, _fSection, Color.FromArgb((int)(255 * a), 255, 255, 255), x, y, _dpi);
         }
 
         private void DrawRightValue(Graphics g, string text, float rightX, float y, float a)
         {
             float w = Gfx.MeasureCrispWidth(g, text, _fPill, _dpi);
-            Gfx.DrawCrispText(g, text, _fPill, Color.FromArgb((int)(235 * a), 232, 236, 242), rightX - w, y, _dpi);
+            Gfx.DrawCrispText(g, text, _fPill, Color.FromArgb((int)(255 * a), 214, 214, 222), rightX - w, y, _dpi);
         }
 
         private static void DrawDivider(Graphics g, float x, float y, float w, float a)
         {
-            using (Pen p = new Pen(Color.FromArgb((int)(16 * a), 255, 255, 255), 1f))
+            using (Pen p = new Pen(Color.FromArgb((int)(255 * a), 37, 37, 43), 1f))
             {
                 g.DrawLine(p, x, y, x + w, y);
             }
@@ -1933,32 +3581,40 @@ namespace SpotifyVolumeKnob
         private void DrawPill(Graphics g, string id, RectangleF r, string text, bool selected, bool primary, float a, object tag)
         {
             _hits.Add(new HitItem(id, r, tag));
-            bool hovered = _hoveredId == id;
+            float hovT = HoverT(id);
+            float hovSp = HoverSpring(id);
+            float pressT = PressT(id);
+            float flashT = FlashT(id);
+            float grow = hovSp * (primary ? 1.6f : 1.3f) - pressT * (primary ? 1.7f : 1.45f);
+            RectangleF dr = Gfx.Inset(new RectangleF(r.X, r.Y + pressT * 0.6f, r.Width, r.Height), -grow);
 
             Color fill, border, textCol;
             if (primary)
             {
-                Color baseC = hovered ? Gfx.Lighten(_accentShown, 0.12f) : _accentShown;
+                Color baseC = Gfx.Lerp(_accentShown, Gfx.Lighten(_accentShown, 0.14f), hovT);
+                if (pressT > 0.01f) baseC = Gfx.Lerp(baseC, Gfx.Darken(baseC, 0.10f), pressT);
                 fill = Gfx.A(baseC, a);
                 border = Color.Transparent;
-                textCol = Gfx.A(Gfx.ContrastText(baseC), a);
+                Color contrast = Gfx.ContrastText(baseC);
+                if (Gfx.ActiveFont == AppFont.Doto && contrast.R < 128) contrast = Color.Black;
+                textCol = Gfx.A(contrast, a);
             }
             else if (selected)
             {
-                // Crisp, refined matte neutral-white selected pill (zero neon glow!)
-                Color selBg = hovered ? Color.FromArgb(252, 252, 253) : Color.FromArgb(238, 240, 244);
-                fill = Gfx.A(selBg, a);
-                border = Color.Transparent;
-                textCol = Color.FromArgb((int)(255 * a), 18, 20, 24);
+                fill = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 54, 54, 64), Color.FromArgb(255, 66, 66, 78), hovT), a);
+                border = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 92, 92, 106), Color.FromArgb(255, 118, 118, 136), hovT), a);
+                textCol = Color.FromArgb((int)(255 * a), 255, 255, 255);
             }
             else
             {
-                fill = Color.FromArgb((int)((hovered ? 34 : 18) * a), 255, 255, 255);
-                border = Color.FromArgb((int)((hovered ? 52 : 24) * a), 255, 255, 255);
-                textCol = Color.FromArgb((int)(232 * a), 228, 232, 238);
+                fill = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 30, 30, 36), Color.FromArgb(255, 44, 44, 53), hovT), a);
+                Color baseBorder = Gfx.Lerp(Color.FromArgb(255, 44, 44, 52), Color.FromArgb(255, 70, 70, 84), hovT);
+                if (flashT > 0.01f) baseBorder = Gfx.Lerp(baseBorder, _accentShown, flashT * 0.8f);
+                border = Gfx.A(baseBorder, a);
+                textCol = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 182, 182, 192), Color.White, hovT), a);
             }
 
-            using (GraphicsPath p = Gfx.RoundRect(r, 7f))
+            using (GraphicsPath p = Gfx.RoundRect(dr, 7f))
             using (SolidBrush fb = new SolidBrush(fill))
             {
                 g.FillPath(fb, p);
@@ -1967,53 +3623,255 @@ namespace SpotifyVolumeKnob
                     using (Pen bp = new Pen(border, 1f)) g.DrawPath(bp, p);
                 }
             }
+            DrawButtonPulses(g, id, dr, 7f, a);
 
+            float textScale = 1f + hovSp * 0.10f - pressT * 0.095f;
             using (StringFormat sf = CenterFormat())
             {
-                Gfx.DrawCrispText(g, text, _fPill, textCol, r, _dpi, sf);
+                Gfx.DrawScaledText(g, text, (selected || primary) ? _fPillSel : _fPill, textCol, dr, _dpi, sf, textScale);
             }
         }
 
         private void DrawToggleRow(Graphics g, string id, float x, float y, float w, string title, string sub, float animPos, float a, float rowH = 34f)
         {
-            _hits.Add(new HitItem(id, new RectangleF(x, y, w, rowH), null));
+            RectangleF hitR = new RectangleF(x, y, w, rowH);
+            _hits.Add(new HitItem(id, hitR, null));
+            float hovT = HoverT(id);
+            float pressT = PressT(id);
 
-            float textTop = y + (rowH - 32f) * 0.5f;
-            Gfx.DrawCrispText(g, title, _fLabel, Color.FromArgb((int)(242 * a), 242, 244, 248), x, textTop, _dpi);
-            Gfx.DrawCrispText(g, sub, _fSub, Color.FromArgb((int)(164 * a), 174, 182, 196), x, textTop + 17f, _dpi);
+            RectangleF washR = new RectangleF(x - 8f, y + 2f, w + 16f, rowH - 4f);
+            if (hovT > 0.01f)
+            {
+                using (GraphicsPath hp = Gfx.RoundRect(washR, 7f))
+                using (SolidBrush hb = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(14 * hovT * a), 0, 255), 255, 255, 255)))
+                {
+                    g.FillPath(hb, hp);
+                }
+            }
+            DrawButtonPulses(g, id, washR, 7f, a);
+
+            Color titleCol = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 232, 232, 238), Color.White, hovT), a);
+            using (StringFormat lsf = LeftMiddleFormat())
+            {
+                Gfx.DrawCrispText(g, title, _fLabel, titleCol, new RectangleF(x, y, w - 68f, rowH), _dpi, lsf);
+            }
+
+            if (!string.IsNullOrEmpty(sub))
+            {
+                float titleW = Gfx.MeasureCrispWidth(g, title, _fLabel, _dpi);
+                float qCx = Math.Min(x + titleW + 16f, x + w - 54f);
+                float qCy = y + rowH * 0.5f;
+                string helpId = "help:" + id;
+                RectangleF helpHitR = new RectangleF(qCx - 10f, qCy - 10f, 20f, 20f);
+                _hits.Add(new HitItem(helpId, helpHitR, sub));
+
+                if (_hoveredId == helpId)
+                {
+                    _tooltipText = sub;
+                    _tooltipAnchor = new PointF(qCx, qCy - 8f);
+                }
+
+                float qHov = HoverT(helpId);
+                float qSp = HoverSpring(helpId);
+                float qRad = 7.8f + qSp * 1.4f;
+                RectangleF qCircle = new RectangleF(qCx - qRad, qCy - qRad, qRad * 2f, qRad * 2f);
+
+                Color qFill = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 29, 29, 35), Color.FromArgb(255, 52, 52, 64), qHov), a);
+                Color qBorder = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 54, 54, 65), Color.FromArgb(255, 118, 118, 136), qHov), a);
+                Color qText = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 142, 142, 154), Color.White, qHov), a);
+
+                using (SolidBrush qb = new SolidBrush(qFill))
+                using (Pen qp = new Pen(qBorder, 1f))
+                {
+                    g.FillEllipse(qb, qCircle);
+                    g.DrawEllipse(qp, qCircle);
+                }
+                using (StringFormat csf = CenterFormat())
+                {
+                    Gfx.DrawScaledText(g, "?", _fBadge, qText, qCircle, _dpi, csf, 1f + qSp * 0.16f);
+                }
+            }
 
             RectangleF tr = new RectangleF(x + w - 40f, y + (rowH - 22f) * 0.5f, 40f, 22f);
-            Color track = Gfx.Lerp(Color.FromArgb((int)(38 * a), 255, 255, 255), Gfx.A(_accentShown, a), animPos);
-            using (GraphicsPath tp = Gfx.RoundRect(tr, 11f))
+            DrawToggleSwitch(g, tr, animPos, hovT, pressT, a);
+        }
+
+        private void DrawHelpTooltip(Graphics g, RectangleF card)
+        {
+            if (_tooltipAnim <= 0.01f || string.IsNullOrEmpty(_tooltipText)) return;
+
+            float eased = Gfx.EaseOutCubic(_tooltipAnim);
+            float textW = Gfx.MeasureCrispWidth(g, _tooltipText, _fSub, _dpi);
+            float maxW = card.Width - RailW - 28f;
+            float tipW = Math.Min(maxW, Math.Max(72f, textW + 22f));
+            bool sideRight = (_tooltipAnchor.X < card.X + RailW);
+            float tipH = sideRight ? 24f : 30f;
+            float arrowH = 5.5f;
+            float slide = (1f - eased) * 5f;
+            float tipX, tipY;
+            bool placeBelow = false;
+            if (sideRight)
+            {
+                tipX = _tooltipAnchor.X + arrowH + 4f - slide;
+                tipY = Math.Max(card.Y + 35f, _tooltipAnchor.Y - tipH * 0.5f + 4f);
+            }
+            else
+            {
+                float minX = card.X + RailW + 12f;
+                float maxX = card.Right - 12f - tipW;
+                tipX = Math.Max(minX, Math.Min(maxX, _tooltipAnchor.X - tipW * 0.5f));
+                placeBelow = (_tooltipAnchor.Y - tipH - arrowH - 6f) < (card.Y + 8f);
+                tipY = placeBelow
+                    ? (_tooltipAnchor.Y + 16f + arrowH + 4f - slide)
+                    : (_tooltipAnchor.Y - tipH - arrowH - 4f + slide);
+            }
+
+            RectangleF tipR = new RectangleF(tipX, tipY, tipW, tipH);
+            float ax = Math.Max(tipR.X + 11f, Math.Min(tipR.Right - 11f, _tooltipAnchor.X));
+
+            Gfx.DrawShadowOutside(g, tipR, 7f, 0.58f * eased);
+
+            Color bgCol = Color.FromArgb(Gfx.Clamp((int)(252 * eased), 0, 255), 18, 18, 22);
+            Color rimCol = Color.FromArgb(Gfx.Clamp((int)(255 * eased), 0, 255), 72, 72, 86);
+            Color txtCol = Color.FromArgb(Gfx.Clamp((int)(255 * eased), 0, 255), 242, 242, 246);
+
+            using (GraphicsPath bp = Gfx.RoundRect(tipR, 7f))
+            using (SolidBrush bb = new SolidBrush(bgCol))
+            using (Pen rp = new Pen(rimCol, 1f))
+            {
+                g.FillPath(bb, bp);
+                g.DrawPath(rp, bp);
+
+                // Seamless pointer caret aimed directly at the badge or version link
+                PointF[] tri;
+                if (sideRight)
+                {
+                    float ay = Math.Max(tipR.Top + 7f, Math.Min(tipR.Bottom - 7f, _tooltipAnchor.Y));
+                    tri = new PointF[]
+                    {
+                        new PointF(tipR.Left + 1f, ay - 5.5f),
+                        new PointF(tipR.Left - arrowH, ay),
+                        new PointF(tipR.Left + 1f, ay + 5.5f)
+                    };
+                }
+                else if (placeBelow)
+                {
+                    tri = new PointF[]
+                    {
+                        new PointF(ax - 5.5f, tipR.Top + 1f),
+                        new PointF(ax, tipR.Top - arrowH),
+                        new PointF(ax + 5.5f, tipR.Top + 1f)
+                    };
+                }
+                else
+                {
+                    tri = new PointF[]
+                    {
+                        new PointF(ax - 5.5f, tipR.Bottom - 1f),
+                        new PointF(ax, tipR.Bottom + arrowH),
+                        new PointF(ax + 5.5f, tipR.Bottom - 1f)
+                    };
+                }
+                g.FillPolygon(bb, tri);
+                g.DrawLine(rp, tri[0], tri[1]);
+                g.DrawLine(rp, tri[1], tri[2]);
+            }
+
+            using (StringFormat csf = CenterFormat())
+            {
+                csf.Trimming = StringTrimming.EllipsisCharacter;
+                Gfx.DrawCrispText(g, _tooltipText, _fSub, txtCol, new RectangleF(tipR.X + 8f, tipR.Y, tipR.Width - 16f, tipR.Height), _dpi, csf);
+            }
+        }
+
+        private void DrawToggleSwitch(Graphics g, RectangleF tr, float animPos, float hovT, float pressT, float a)
+        {
+            float pos = Gfx.Clamp01(animPos);
+            float swGrow = hovT * 0.7f - pressT * 0.9f;
+            RectangleF dr = Gfx.Inset(tr, -swGrow);
+            float rad = dr.Height * 0.5f;
+            Color offTrack = Gfx.Lerp(Color.FromArgb(255, 40, 40, 47), Color.FromArgb(255, 52, 52, 62), hovT);
+            Color onTrack = Gfx.Lerp(_accentShown, Gfx.Lighten(_accentShown, 0.08f), hovT);
+            Color track = Gfx.A(Gfx.Lerp(offTrack, onTrack, pos), a);
+
+            using (GraphicsPath tp = Gfx.RoundRect(dr, rad))
             using (SolidBrush tb = new SolidBrush(track))
             {
                 g.FillPath(tb, tp);
+                if (pos < 0.95f)
+                {
+                    Color borderCol = Gfx.Lerp(Color.FromArgb(255, 54, 54, 64), Color.FromArgb(255, 76, 76, 88), hovT);
+                    using (Pen tpen = new Pen(Gfx.A(borderCol, a * (1f - pos)), 1f))
+                    {
+                        g.DrawPath(tpen, tp);
+                    }
+                }
             }
 
-            float ks = 16f;
-            float kx = tr.X + 3f + animPos * (tr.Width - ks - 6f);
-            LiquidGlass.DrawThumb(g, new RectangleF(kx, tr.Y + 3f, ks, ks), a);
+            // Elastic squishing pill thumb mid-slide and on press
+            float ks = Math.Max(12f, dr.Height - 6f);
+            float stretch = (float)Math.Sin(pos * Math.PI) * 5.2f + pressT * 2.4f;
+            float kw = ks + stretch;
+            float kx = dr.X + 3f + pos * (dr.Width - kw - 6f);
+            RectangleF thumbR = new RectangleF(kx, dr.Y + 3f, kw, ks);
+            if (stretch > 0.15f)
+            {
+                using (GraphicsPath shp = Gfx.RoundRect(new RectangleF(thumbR.X, thumbR.Y + 1f, thumbR.Width, thumbR.Height), ks * 0.5f))
+                using (SolidBrush sb = new SolidBrush(Color.FromArgb((int)(70 * a), 0, 0, 0)))
+                {
+                    g.FillPath(sb, shp);
+                }
+                using (GraphicsPath bp = Gfx.RoundRect(thumbR, ks * 0.5f))
+                using (SolidBrush body = new SolidBrush(Color.FromArgb((int)(252 * a), 248, 249, 252)))
+                using (Pen rim = new Pen(Color.FromArgb((int)(55 * a), 0, 0, 0), 1f))
+                {
+                    g.FillPath(body, bp);
+                    g.DrawPath(rim, bp);
+                }
+            }
+            else
+            {
+                LiquidGlass.DrawThumb(g, thumbR, a);
+            }
         }
 
-        private void DrawSlider(Graphics g, RectangleF r, float t, float a)
+        private void DrawSlider(Graphics g, string sliderId, RectangleF r, float t, float a)
         {
             t = Gfx.Clamp01(t);
-            using (GraphicsPath tp = Gfx.RoundRect(r, r.Height * 0.5f))
-            using (SolidBrush tb = new SolidBrush(Color.FromArgb((int)(42 * a), 255, 255, 255)))
+            string dragName = (sliderId != null && sliderId.StartsWith("slider:")) ? sliderId.Substring(7) : null;
+            float drag = (dragName != null && _activeDrag == dragName) ? 1f : 0f;
+            float hov = Math.Max(HoverT(sliderId), drag);
+
+            float th = r.Height + hov * 0.8f;
+            RectangleF tr = new RectangleF(r.X, r.Y + (r.Height - th) * 0.5f, r.Width, th);
+
+            using (GraphicsPath tp = Gfx.RoundRect(tr, th * 0.5f))
+            using (SolidBrush tb = new SolidBrush(Gfx.A(Gfx.Lerp(Color.FromArgb(255, 42, 42, 50), Color.FromArgb(255, 50, 50, 60), hov), a)))
             {
                 g.FillPath(tb, tp);
             }
 
-            float fw = Math.Max(r.Height, r.Width * t);
-            RectangleF fill = new RectangleF(r.X, r.Y, fw, r.Height);
-            using (GraphicsPath fp = Gfx.RoundRect(fill, r.Height * 0.5f))
-            using (SolidBrush fb = new SolidBrush(Gfx.A(_accentShown, a)))
+            float fw = Math.Max(th, tr.Width * t);
+            RectangleF fill = new RectangleF(tr.X, tr.Y, fw, th);
+            Color fillCol = drag > 0f ? Gfx.Lighten(_accentShown, 0.08f) : _accentShown;
+            using (GraphicsPath fp = Gfx.RoundRect(fill, th * 0.5f))
+            using (SolidBrush fb = new SolidBrush(Gfx.A(fillCol, a)))
             {
                 g.FillPath(fb, fp);
             }
 
             float kx = r.X + r.Width * t;
-            LiquidGlass.DrawThumb(g, new RectangleF(kx - 7f, r.Y + r.Height * 0.5f - 7f, 14f, 14f), a);
+            float ky = r.Y + r.Height * 0.5f;
+            float kRad = 7f + hov * 1.2f + drag * 0.6f;
+            if (hov > 0.02f)
+            {
+                using (SolidBrush halo = new SolidBrush(Gfx.WithA(_accentShown, Gfx.Clamp((int)((hov * 58f + drag * 44f) * a), 0, 255))))
+                {
+                    float hr = kRad + 3.6f;
+                    g.FillEllipse(halo, kx - hr, ky - hr, hr * 2f, hr * 2f);
+                }
+            }
+            LiquidGlass.DrawThumb(g, new RectangleF(kx - kRad, ky - kRad, kRad * 2f, kRad * 2f), a);
         }
 
         private static void DrawMiniWaves(Graphics g, RectangleF orb, Color c)
@@ -2070,21 +3928,12 @@ namespace SpotifyVolumeKnob
                 _input.RecordingFinished -= OnRecordingFinished;
                 if (_updater != null) _updater.StateChanged -= OnUpdaterStateChanged;
                 _pacer.Dispose();
+                _dragCache.Dispose();
+                if (_dragClipRgn != IntPtr.Zero) { Native.DeleteObject(_dragClipRgn); _dragClipRgn = IntPtr.Zero; }
                 _surface.Dispose();
                 if (_shadowCache != null) _shadowCache.Dispose();
                 if (_miniCover != null) _miniCover.Dispose();
-                _fBrand.Dispose();
-                _fPageTitle.Dispose();
-                _fPageSub.Dispose();
-                _fBadge.Dispose();
-                _fNav.Dispose();
-                _fSection.Dispose();
-                _fLabel.Dispose();
-                _fSub.Dispose();
-                _fPill.Dispose();
-                _fChip.Dispose();
-                _fMiniTitle.Dispose();
-                _fMiniSub.Dispose();
+                DisposeFonts();
             }
             base.Dispose(disposing);
         }

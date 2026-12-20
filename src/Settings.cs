@@ -36,6 +36,14 @@ namespace SpotifyVolumeKnob
         Always
     }
 
+    public enum AppFont
+    {
+        SpaceGrotesk,
+        Doto,
+        Oxanium,
+        Unbounded
+    }
+
     public sealed class AppSettings
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -54,8 +62,10 @@ namespace SpotifyVolumeKnob
         public bool ShowOnTrackChange { get; set; }
         public OverlayIconMode IconMode { get; set; }
         public OverlayRevealMode PlaybackControlsMode { get; set; }
+        public bool ShowExtraControls { get; set; }
         public OverlayRevealMode SongProgressMode { get; set; }
         public bool UseCoverColor { get; set; }
+        public AppFont UiFont { get; set; }
         public Color Accent { get; set; }
         public int OsdScalePercent { get; set; }
         public int AutoHideMs { get; set; }
@@ -83,8 +93,10 @@ namespace SpotifyVolumeKnob
             ShowOnTrackChange = true;
             IconMode = OverlayIconMode.AlbumCover;
             PlaybackControlsMode = OverlayRevealMode.Hover;
+            ShowExtraControls = true;
             SongProgressMode = OverlayRevealMode.Hover;
             UseCoverColor = true;
+            UiFont = AppFont.SpaceGrotesk;
             Accent = DefaultAccent;
             OsdScalePercent = 100;
             AutoHideMs = 1600;
@@ -345,6 +357,9 @@ namespace SpotifyVolumeKnob
                                 if (Enum.TryParse<OverlayRevealMode>(val, true, out rm)) s.PlaybackControlsMode = rm;
                                 break;
                             }
+                        case "showextracontrols":
+                            if (bool.TryParse(val, out bv)) s.ShowExtraControls = bv;
+                            break;
                         case "songprogressmode":
                             {
                                 OverlayRevealMode rm;
@@ -354,6 +369,12 @@ namespace SpotifyVolumeKnob
                         case "usecovercolor":
                             if (bool.TryParse(val, out bv)) s.UseCoverColor = bv;
                             break;
+                        case "font":
+                            {
+                                AppFont af;
+                                if (Enum.TryParse<AppFont>(val, true, out af)) s.UiFont = af;
+                                break;
+                            }
                         case "accent":
                             {
                                 int argb;
@@ -442,8 +463,10 @@ namespace SpotifyVolumeKnob
             sb.AppendLine("ShowOnTrackChange=" + ShowOnTrackChange.ToString());
             sb.AppendLine("IconMode=" + IconMode.ToString());
             sb.AppendLine("PlaybackControlsMode=" + PlaybackControlsMode.ToString());
+            sb.AppendLine("ShowExtraControls=" + ShowExtraControls.ToString());
             sb.AppendLine("SongProgressMode=" + SongProgressMode.ToString());
             sb.AppendLine("UseCoverColor=" + UseCoverColor.ToString());
+            sb.AppendLine("Font=" + UiFont.ToString());
             sb.AppendLine("Accent=" + (Accent.ToArgb() & 0xFFFFFF).ToString("X6"));
             sb.AppendLine("OsdScale=" + OsdScalePercent.ToString());
             sb.AppendLine("AutoHideMs=" + AutoHideMs.ToString());

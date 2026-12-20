@@ -94,9 +94,11 @@ $sources = @(
     (Join-Path $root "src\TrackMonitor.cs"),
     (Join-Path $root "src\AlbumArtProvider.cs"),
     (Join-Path $root "src\Updater.cs"),
+    (Join-Path $root "src\ChangelogData.cs"),
     (Join-Path $root "src\InputHooks.cs"),
     (Join-Path $root "src\Gfx.cs"),
     (Join-Path $root "src\VolumeOsdForm.cs"),
+    (Join-Path $root "src\TrayMenuForm.cs"),
     (Join-Path $root "src\SettingsForm.cs"),
     (Join-Path $root "src\Settings.cs"),
     (Join-Path $root "src\Program.cs")
@@ -104,6 +106,20 @@ $sources = @(
 
 $fw = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
 $winmd = "C:\Windows\System32\WinMetadata"
+$fontDir = Join-Path $root "src\fonts"
+$fontResources = @(
+    "/resource:$(Join-Path $fontDir 'SpaceGrotesk-Regular.ttf'),SpaceGrotesk-Regular.ttf",
+    "/resource:$(Join-Path $fontDir 'SpaceGrotesk-Medium.ttf'),SpaceGrotesk-Medium.ttf",
+    "/resource:$(Join-Path $fontDir 'SpaceGrotesk-Bold.ttf'),SpaceGrotesk-Bold.ttf",
+    "/resource:$(Join-Path $fontDir 'Doto-Rounded-Medium.ttf'),Doto-Rounded-Medium.ttf",
+    "/resource:$(Join-Path $fontDir 'Doto-Rounded-SemiBold.ttf'),Doto-Rounded-SemiBold.ttf",
+    "/resource:$(Join-Path $fontDir 'Oxanium-Regular.ttf'),Oxanium-Regular.ttf",
+    "/resource:$(Join-Path $fontDir 'Oxanium-Medium.ttf'),Oxanium-Medium.ttf",
+    "/resource:$(Join-Path $fontDir 'Oxanium-Bold.ttf'),Oxanium-Bold.ttf",
+    "/resource:$(Join-Path $fontDir 'Unbounded-Regular.ttf'),Unbounded-Regular.ttf",
+    "/resource:$(Join-Path $fontDir 'Unbounded-Medium.ttf'),Unbounded-Medium.ttf",
+    "/resource:$(Join-Path $fontDir 'Unbounded-Bold.ttf'),Unbounded-Bold.ttf"
+)
 
 & $csc `
     /nologo `
@@ -120,6 +136,7 @@ $winmd = "C:\Windows\System32\WinMetadata"
     /r:"$winmd\Windows.Foundation.winmd" `
     /r:"$winmd\Windows.Media.winmd" `
     /r:"$winmd\Windows.Storage.winmd" `
+    @fontResources `
     @sources
 
 if ($LASTEXITCODE -ne 0) {

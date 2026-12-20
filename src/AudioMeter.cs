@@ -252,13 +252,14 @@ namespace SpotifyVolumeKnob
                         else
                         {
                             silentReads++;
-                            if (silentReads > 10)
+                            if (silentReads > 10 && (_hasSignal || _energySmooth > 0.001f))
                             {
                                 DecayToZero();
                             }
                         }
 
-                        Thread.Sleep(10);
+                        // 50 Hz capture cadence fits cleanly inside the 40 ms WASAPI buffer while halving FFT CPU
+                        Thread.Sleep(20);
                     }
                 }
                 catch

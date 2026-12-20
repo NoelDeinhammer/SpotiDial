@@ -207,6 +207,36 @@ namespace SpotifyVolumeKnob
         [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)]
         public static extern bool DeleteObject(IntPtr hObject);
 
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateRoundRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect, int nWidthEllipse, int nHeightEllipse);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateEllipticRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
+
+        [DllImport("gdi32.dll")]
+        public static extern int CombineRgn(IntPtr hrgnDest, IntPtr hrgnSrc1, IntPtr hrgnSrc2, int fnCombineMode);
+
+        [DllImport("gdi32.dll")]
+        public static extern int SelectClipRgn(IntPtr hdc, IntPtr hrgn);
+
+        [DllImport("gdi32.dll")]
+        public static extern int SetStretchBltMode(IntPtr hdc, int mode);
+
+        [DllImport("gdi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool StretchBlt(
+            IntPtr hdcDest, int nXOriginDest, int nYOriginDest, int nWidthDest, int nHeightDest,
+            IntPtr hdcSrc, int nXOriginSrc, int nYOriginSrc, int nWidthSrc, int nHeightSrc, uint dwRop);
+
+        [DllImport("msimg32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool AlphaBlend(
+            IntPtr hdcDest, int xoriginDest, int yoriginDest, int wDest, int hDest,
+            IntPtr hdcSrc, int xoriginSrc, int yoriginSrc, int wSrc, int hSrc, BLENDFUNCTION ftn);
+
+        public const int RGN_OR = 2;
+        public const int HALFTONE = 4;
+
         [StructLayout(LayoutKind.Sequential)]
         public struct LASTINPUTINFO
         {
@@ -300,6 +330,18 @@ namespace SpotifyVolumeKnob
             SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
 
+        public static void SendKeyCombo(ushort mod1, ushort mod2, ushort vk)
+        {
+            INPUT[] inputs = new INPUT[6];
+            inputs[0].type = INPUT_KEYBOARD; inputs[0].u.ki.wVk = mod1; inputs[0].u.ki.dwExtraInfo = Marker;
+            inputs[1].type = INPUT_KEYBOARD; inputs[1].u.ki.wVk = mod2; inputs[1].u.ki.dwExtraInfo = Marker;
+            inputs[2].type = INPUT_KEYBOARD; inputs[2].u.ki.wVk = vk; inputs[2].u.ki.dwExtraInfo = Marker;
+            inputs[3].type = INPUT_KEYBOARD; inputs[3].u.ki.wVk = vk; inputs[3].u.ki.dwFlags = KEYEVENTF_KEYUP; inputs[3].u.ki.dwExtraInfo = Marker;
+            inputs[4].type = INPUT_KEYBOARD; inputs[4].u.ki.wVk = mod2; inputs[4].u.ki.dwFlags = KEYEVENTF_KEYUP; inputs[4].u.ki.dwExtraInfo = Marker;
+            inputs[5].type = INPUT_KEYBOARD; inputs[5].u.ki.wVk = mod1; inputs[5].u.ki.dwFlags = KEYEVENTF_KEYUP; inputs[5].u.ki.dwExtraInfo = Marker;
+            SendInput(6, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
         // button: 0 Left, 1 Right, 2 Middle, 3 X1 (Back), 4 X2 (Forward)
         public static void SendMouseButton(int button, bool down)
         {
@@ -381,6 +423,51 @@ namespace SpotifyVolumeKnob
         public static extern bool SetWindowPos(
             IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        public struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion;
+            public short dmDriverVersion;
+            public short dmSize;
+            public short dmDriverExtra;
+            public int dmFields;
+            public int dmPositionX;
+            public int dmPositionY;
+            public int dmDisplayOrientation;
+            public int dmDisplayFixedOutput;
+            public short dmColor;
+            public short dmDuplex;
+            public short dmYResolution;
+            public short dmTTOption;
+            public short dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels;
+            public int dmBitsPerPel;
+            public int dmPelsWidth;
+            public int dmPelsHeight;
+            public int dmDisplayFlags;
+            public int dmDisplayFrequency;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern bool EnumDisplaySettings(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode);
+
+        public static int GetPrimaryRefreshRateHz()
+        {
+            try
+            {
+                DEVMODE dm = new DEVMODE();
+                dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+                if (EnumDisplaySettings(null, -1, ref dm) && dm.dmDisplayFrequency >= 30 && dm.dmDisplayFrequency <= 360)
+                {
+                    return dm.dmDisplayFrequency;
+                }
+            }
+            catch { }
+            return 120;
+        }
+
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
@@ -397,6 +484,27 @@ namespace SpotifyVolumeKnob
                 Left = left; Top = top; Right = right; Bottom = bottom;
             }
         }
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
+
+        public const int SW_MINIMIZE = 6;
+        public const int SW_RESTORE = 9;
 
         [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr CreateFontW(
@@ -419,11 +527,20 @@ namespace SpotifyVolumeKnob
         [DllImport("gdi32.dll")]
         public static extern int IntersectClipRect(IntPtr hdc, int left, int top, int right, int bottom);
 
+        [DllImport("gdi32.dll", SetLastError = true)]
+        public static extern IntPtr AddFontMemResourceEx(IntPtr pbFont, uint cbFont, IntPtr pdv, ref uint pcFonts);
+
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern int AddFontResourceExW(string lpszFilename, uint fl, IntPtr pdv);
+
+        public const uint FR_PRIVATE = 0x10;
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int DrawTextW(IntPtr hdc, string lpchText, int cchText, ref RECT lprc, uint format);
 
         public const int GDI_TRANSPARENT = 1;
         public const uint DEFAULT_CHARSET = 1;
+        public const uint ANTIALIASED_QUALITY = 4;
         public const uint CLEARTYPE_QUALITY = 5;
         public const uint CLEARTYPE_NATURAL_QUALITY = 6;
 
@@ -432,6 +549,7 @@ namespace SpotifyVolumeKnob
         public const uint DT_RIGHT = 0x00000002;
         public const uint DT_VCENTER = 0x00000004;
         public const uint DT_BOTTOM = 0x00000008;
+        public const uint DT_WORDBREAK = 0x00000010;
         public const uint DT_SINGLELINE = 0x00000020;
         public const uint DT_NOCLIP = 0x00000100;
         public const uint DT_CALCRECT = 0x00000400;

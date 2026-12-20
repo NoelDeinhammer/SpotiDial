@@ -29,6 +29,7 @@ namespace SpotifyVolumeKnob
         public string DownloadUrl;
         public string ExpectedSha256;
         public string ReleaseUrl;
+        public string ReleaseNotes;
     }
 
     /// <summary>
@@ -64,6 +65,7 @@ namespace SpotifyVolumeKnob
 
         public event Action StateChanged;
         public event Action<UpdateInfo> UpdateFound;
+        public event Action<UpdateInfo> DownloadStarted;
         public event Action<bool, string> ManualCheckCompleted; // (updateFound, message)
         public event Action<string> ReadyToRestart; // passes targetExePath
 
@@ -201,6 +203,8 @@ namespace SpotifyVolumeKnob
             ProgressPercent = 0;
             ErrorMessage = null;
             RaiseStateChanged();
+            Action<UpdateInfo> ds = DownloadStarted;
+            if (ds != null) ds(info);
 
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -341,7 +345,84 @@ namespace SpotifyVolumeKnob
             info.DownloadUrl = downloadUrl;
             info.ExpectedSha256 = sha256;
             info.ReleaseUrl = htmlUrl;
+            info.ReleaseNotes = MatchJsonString(json, "body");
             return info;
+        }
+
+        public static void FetchAllReleasesAsync(Action<System.Collections.Generic.List<ChangelogEntry>> onDone)
+        {
+            if (onDone == null) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                System.Collections.Generic.List<ChangelogEntry> results = null;
+                try
+                {
+                    EnsureTls12();
+                    string url = "https://api.github.com/repos/" + RepoOwner + "/" + RepoName + "/releases?per_page=30";
+                    string json = HttpGetString(url, 8000);
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        results = ParseReleaseListJson(json);
+                    }
+                }
+                catch { }
+                onDone(results);
+            });
+        }
+
+        public static System.Collections.Generic.List<ChangelogEntry> ParseReleaseListJson(string json)
+        {
+            System.Collections.Generic.List<ChangelogEntry> list = new System.Collections.Generic.List<ChangelogEntry>();
+            if (string.IsNullOrEmpty(json)) return list;
+
+            int depth = 0;
+            int objStart = -1;
+            bool inStr = false;
+            bool esc = false;
+            for (int i = 0; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (inStr)
+                {
+                    if (esc) esc = false;
+                    else if (c == '\\') esc = true;
+                    else if (c == '"') inStr = false;
+                    continue;
+                }
+                if (c == '"') { inStr = true; continue; }
+                if (c == '{')
+                {
+                    if (depth == 0) objStart = i;
+                    depth++;
+                }
+                else if (c == '}')
+                {
+                    depth--;
+                    if (depth == 0 && objStart >= 0)
+                    {
+                        string obj = json.Substring(objStart, i - objStart + 1);
+                        string tag = MatchJsonString(obj, "tag_name");
+                        if (!string.IsNullOrEmpty(tag))
+                        {
+                            string pub = MatchJsonString(obj, "published_at");
+                            string body = MatchJsonString(obj, "body");
+                            string html = MatchJsonString(obj, "html_url");
+                            string name = MatchJsonString(obj, "name");
+                            ChangelogEntry e = new ChangelogEntry();
+                            e.Tag = tag;
+                            e.VersionText = tag.TrimStart('v', 'V');
+                            e.DateText = (!string.IsNullOrEmpty(pub) && pub.Length >= 10) ? pub.Substring(0, 10) : "";
+                            e.Title = string.IsNullOrEmpty(name) ? tag : name;
+                            e.ReleaseUrl = string.IsNullOrEmpty(html) ? ChangelogData.ReleaseUrlForTag(tag) : html;
+                            string[] hl = ChangelogData.ParseImportantFeatures(body, 5);
+                            e.Highlights = hl.Length > 0 ? hl : new string[] { e.Title };
+                            list.Add(e);
+                        }
+                        objStart = -1;
+                    }
+                }
+            }
+            return list;
         }
 
         public static UpdateInfo ParseManifestJson(string json, bool allowLocalUrl)
@@ -599,7 +680,45 @@ namespace SpotifyVolumeKnob
         {
             Match m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"", RegexOptions.IgnoreCase);
             if (!m.Success) return null;
-            return m.Groups[1].Value.Replace("\\/", "/").Replace("\\\"", "\"").Replace("\\\\", "\\");
+            return UnescapeJsonString(m.Groups[1].Value);
+        }
+
+        private static string UnescapeJsonString(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.IndexOf('\\') < 0) return s;
+            System.Text.StringBuilder sb = new System.Text.StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c != '\\' || i + 1 >= s.Length) { sb.Append(c); continue; }
+                char n = s[++i];
+                switch (n)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'u':
+                        if (i + 4 < s.Length)
+                        {
+                            int code;
+                            if (int.TryParse(s.Substring(i + 1, 4), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out code))
+                            {
+                                sb.Append((char)code);
+                                i += 4;
+                                break;
+                            }
+                        }
+                        sb.Append("\\u");
+                        break;
+                    default: sb.Append(n); break;
+                }
+            }
+            return sb.ToString();
         }
 
         private static void EnsureTls12()

@@ -4,10 +4,27 @@ using System.Diagnostics;
 using System.Text;
 using System.Threading;
 using Windows.Foundation;
+using Windows.Media;
 using Windows.Media.Control;
 
 namespace SpotifyVolumeKnob
 {
+    public enum RepeatModeState
+    {
+        None = 0,
+        List = 1,
+        Track = 2
+    }
+
+    public struct PlaybackExtrasState
+    {
+        public bool HasSession;
+        public bool ShuffleActive;
+        public bool ShuffleSupported;
+        public RepeatModeState RepeatMode;
+        public bool RepeatSupported;
+    }
+
     public struct TrackTimeline
     {
         public bool HasTimeline;
@@ -179,6 +196,176 @@ namespace SpotifyVolumeKnob
                         {
                             long ticks = (long)Math.Round(Math.Max(0.0, positionSec) * 10000000.0);
                             ok = AwaitWinRt(session.TryChangePlaybackPositionAsync(ticks));
+                        }
+                    }
+                }
+                catch { }
+                if (onDone != null) onDone(ok);
+            });
+        }
+
+        private static PlaybackExtrasState ReadExtrasFromSession(GlobalSystemMediaTransportControlsSession session)
+        {
+            PlaybackExtrasState state = new PlaybackExtrasState();
+            if (session == null) return state;
+            try
+            {
+                GlobalSystemMediaTransportControlsSessionPlaybackInfo pb = session.GetPlaybackInfo();
+                if (pb == null) return state;
+                state.HasSession = true;
+                if (pb.IsShuffleActive.HasValue) state.ShuffleActive = pb.IsShuffleActive.Value;
+                if (pb.AutoRepeatMode.HasValue)
+                {
+                    switch (pb.AutoRepeatMode.Value)
+                    {
+                        case MediaPlaybackAutoRepeatMode.List: state.RepeatMode = RepeatModeState.List; break;
+                        case MediaPlaybackAutoRepeatMode.Track: state.RepeatMode = RepeatModeState.Track; break;
+                        default: state.RepeatMode = RepeatModeState.None; break;
+                    }
+                }
+                if (pb.Controls != null)
+                {
+                    state.ShuffleSupported = pb.Controls.IsShuffleEnabled;
+                    state.RepeatSupported = pb.Controls.IsRepeatEnabled;
+                }
+            }
+            catch { }
+            return state;
+        }
+
+        public static void ReadPlaybackExtrasAsync(Action<PlaybackExtrasState> onResult)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                PlaybackExtrasState st = new PlaybackExtrasState();
+                try
+                {
+                    GlobalSystemMediaTransportControlsSessionManager mgr = AwaitWinRt(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
+                    if (mgr != null)
+                    {
+                        st = ReadExtrasFromSession(FindSpotifySmtcSession(mgr));
+                    }
+                }
+                catch { }
+                if (onResult != null) onResult(st);
+            });
+        }
+
+        public static void ToggleShuffleAsync(bool desiredActive, Action<PlaybackExtrasState> onResult)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                PlaybackExtrasState st = new PlaybackExtrasState();
+                try
+                {
+                    GlobalSystemMediaTransportControlsSessionManager mgr = AwaitWinRt(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
+                    if (mgr != null)
+                    {
+                        GlobalSystemMediaTransportControlsSession session = FindSpotifySmtcSession(mgr);
+                        if (session != null)
+                        {
+                            AwaitWinRt(session.TryChangeShuffleActiveAsync(desiredActive));
+                            Thread.Sleep(70);
+                            st = ReadExtrasFromSession(session);
+                        }
+                    }
+                }
+                catch { }
+                if (onResult != null) onResult(st);
+            });
+        }
+
+        public static void SetRepeatModeAsync(RepeatModeState mode, Action<PlaybackExtrasState> onResult)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                PlaybackExtrasState st = new PlaybackExtrasState();
+                try
+                {
+                    GlobalSystemMediaTransportControlsSessionManager mgr = AwaitWinRt(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
+                    if (mgr != null)
+                    {
+                        GlobalSystemMediaTransportControlsSession session = FindSpotifySmtcSession(mgr);
+                        if (session != null)
+                        {
+                            MediaPlaybackAutoRepeatMode target = MediaPlaybackAutoRepeatMode.None;
+                            if (mode == RepeatModeState.List) target = MediaPlaybackAutoRepeatMode.List;
+                            else if (mode == RepeatModeState.Track) target = MediaPlaybackAutoRepeatMode.Track;
+                            AwaitWinRt(session.TryChangeAutoRepeatModeAsync(target));
+                            Thread.Sleep(70);
+                            st = ReadExtrasFromSession(session);
+                        }
+                    }
+                }
+                catch { }
+                if (onResult != null) onResult(st);
+            });
+        }
+
+        /// <summary>
+        /// Triggers Spotify Desktop's official Like / Save to Liked Songs shortcut (Alt+Shift+B)
+        /// by briefly routing focus to the Spotify window and immediately restoring the prior window.
+        /// </summary>
+        public static void ToggleLikeAsync(Action<bool> onDone)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = false;
+                try
+                {
+                    IntPtr spotifyHwnd = FindSpotifyWindow();
+                    if (spotifyHwnd != IntPtr.Zero && Native.IsWindow(spotifyHwnd))
+                    {
+                        IntPtr prevFg = Native.GetForegroundWindow();
+                        bool alreadyFg = (prevFg == spotifyHwnd);
+                        bool wasMinimized = Native.IsIconic(spotifyHwnd);
+
+                        uint curTid = Native.GetCurrentThreadId();
+                        uint fgPid;
+                        uint fgTid = (prevFg != IntPtr.Zero) ? Native.GetWindowThreadProcessId(prevFg, out fgPid) : 0;
+                        uint spPid;
+                        uint spTid = Native.GetWindowThreadProcessId(spotifyHwnd, out spPid);
+
+                        if (!alreadyFg)
+                        {
+                            if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, true);
+                            if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, true);
+                            try
+                            {
+                                if (wasMinimized)
+                                {
+                                    Native.ShowWindow(spotifyHwnd, Native.SW_RESTORE);
+                                    Thread.Sleep(55);
+                                }
+                                Native.SetForegroundWindow(spotifyHwnd);
+                            }
+                            finally
+                            {
+                                if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, false);
+                                if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, false);
+                            }
+                            Thread.Sleep(55);
+                        }
+
+                        // Official Spotify Desktop Windows shortcut: Alt + Shift + B
+                        Native.SendKeyCombo(0x12, 0x10, 0x42);
+                        ok = true;
+
+                        if (!alreadyFg)
+                        {
+                            Thread.Sleep(65);
+                            if (wasMinimized)
+                            {
+                                Native.ShowWindow(spotifyHwnd, Native.SW_MINIMIZE);
+                            }
+                            if (prevFg != IntPtr.Zero && Native.IsWindow(prevFg))
+                            {
+                                uint pPid;
+                                uint pTid = Native.GetWindowThreadProcessId(prevFg, out pPid);
+                                if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, true);
+                                try { Native.SetForegroundWindow(prevFg); }
+                                finally { if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, false); }
+                            }
                         }
                     }
                 }
