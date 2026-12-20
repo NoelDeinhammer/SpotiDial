@@ -48,6 +48,7 @@ namespace SpotifyVolumeKnob
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string AppName = "SpotifyVolumeKnob";
+        private const string GlobalDirName = "SpotiDial";
         public static readonly Color DefaultAccent = Color.FromArgb(255, 30, 215, 96);
 
         public HoldKind MainHold { get; set; }
@@ -170,10 +171,16 @@ namespace SpotifyVolumeKnob
             return AppDomain.CurrentDomain.BaseDirectory;
         }
 
-        private static string GetAppDataSettingsPath()
+        private static string GetLegacyAppDataSettingsPath()
         {
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             return Path.Combine(Path.Combine(appData, AppName), "settings.ini");
+        }
+
+        private static string GetAppDataSettingsPath()
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(Path.Combine(appData, GlobalDirName), "settings.ini");
         }
 
         internal static string GetRestartSnapshotPath()
@@ -183,32 +190,9 @@ namespace SpotifyVolumeKnob
 
         private static string GetSettingsPath()
         {
-            // Portable mode: settings.ini lives right next to the executable
-            string exeDir = GetExeDir();
-            string portablePath = Path.Combine(exeDir, "settings.ini");
-
-            if (File.Exists(portablePath) || IsDirectoryWritable(exeDir))
-            {
-                return portablePath;
-            }
-
+            // Global shared location (%AppData%\SpotiDial\settings.ini) so every exe copy/version
+            // shares the exact same settings and zero files clutter the executable folder.
             return GetAppDataSettingsPath();
-        }
-
-        private static bool IsDirectoryWritable(string dirPath)
-        {
-            try
-            {
-                string testFile = Path.Combine(dirPath, ".svk_write_test_" + Guid.NewGuid().ToString("N") + ".tmp");
-                using (FileStream fs = File.Create(testFile, 1, FileOptions.DeleteOnClose))
-                {
-                }
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
         }
 
         public static AppSettings Load(float dpiScale)
@@ -225,16 +209,23 @@ namespace SpotifyVolumeKnob
             if (!HasUsableSettingsFile(chosen))
             {
                 string bak = primary + ".bak";
-                string appData = GetAppDataSettingsPath();
+                string legacyAppData = GetLegacyAppDataSettingsPath();
+                string legacyPortable = Path.Combine(GetExeDir(), "settings.ini");
 
                 if (justUpdated && HasUsableSettingsFile(snapshot)) chosen = snapshot;
                 else if (HasUsableSettingsFile(bak)) chosen = bak;
-                else if (!string.Equals(primary, appData, StringComparison.OrdinalIgnoreCase) && HasUsableSettingsFile(appData)) chosen = appData;
+                else if (HasUsableSettingsFile(legacyPortable) && HasUsableSettingsFile(legacyAppData))
+                {
+                    chosen = (File.GetLastWriteTimeUtc(legacyPortable) >= File.GetLastWriteTimeUtc(legacyAppData))
+                        ? legacyPortable : legacyAppData;
+                }
+                else if (HasUsableSettingsFile(legacyPortable)) chosen = legacyPortable;
+                else if (HasUsableSettingsFile(legacyAppData)) chosen = legacyAppData;
             }
 
             AppSettings loaded = LoadFromPath(dpiScale, chosen);
 
-            // If we recovered from a fallback/snapshot, persist immediately to primary
+            // Persist immediately into %AppData%\SpotiDial\settings.ini if migrated/recovered
             if (!string.Equals(chosen, primary, StringComparison.OrdinalIgnoreCase) && HasUsableSettingsFile(chosen))
             {
                 loaded.Save();
@@ -515,15 +506,7 @@ namespace SpotifyVolumeKnob
             string text = BuildIniText();
             try
             {
-                string path = GetSettingsPath();
-                WriteAtomic(path, text, true);
-
-                // Mirror to %AppData% so updating/moving a standalone exe never loses settings
-                string appData = GetAppDataSettingsPath();
-                if (!string.Equals(path, appData, StringComparison.OrdinalIgnoreCase))
-                {
-                    try { WriteAtomic(appData, text, false); } catch { }
-                }
+                WriteAtomic(GetSettingsPath(), text, true);
             }
             catch { }
         }

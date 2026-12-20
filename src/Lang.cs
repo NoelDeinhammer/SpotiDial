@@ -256,6 +256,9 @@ namespace SpotifyVolumeKnob
             Add("cl.newupdate", "NEW UPDATE", "NEUES UPDATE");
             Add("cl.highlights", "WHAT'S NEW", "NEU IN DIESER VERSION");
             Add("cl.autorestart", "Restarts automatically when ready", "Startet danach automatisch neu");
+            Add("cl.updated.badge", "UPDATED", "AKTUALISIERT");
+            Add("cl.installed", "Installed successfully", "Erfolgreich installiert");
+            Add("cl.allset", "You're all set", "Alles bereit");
         }
 
         public static string ActionName(ActionKind a)

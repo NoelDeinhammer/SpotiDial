@@ -154,6 +154,8 @@ namespace SpotifyVolumeKnob
         private List<ChangelogEntry> _changelogEntries;
         private bool _changelogRemoteStarted;
         private ChangelogEntry _whatsNewEntry;
+        private bool _whatsNewInstalled;
+        private bool _whatsNewRemoteStarted;
         private float _shownUpdatePct;
         private float _clScrollY;
         private float _clScrollTarget;
@@ -299,6 +301,8 @@ namespace SpotifyVolumeKnob
         public void ShowWhatsNewTab(UpdateInfo info)
         {
             _whatsNewEntry = ChangelogData.CreateFromUpdate(info);
+            _whatsNewInstalled = false;
+            _whatsNewRemoteStarted = false;
             _shownUpdatePct = (_updater != null) ? _updater.ProgressPercent : 0f;
             CommitNumberEdit();
             _clScrollY = 0f;
@@ -306,11 +310,80 @@ namespace SpotifyVolumeKnob
             if (!Visible || _closing)
             {
                 ShowAnimated();
+                _tabIndicator = 4f;
             }
             _activeTab = 5;
             _tabFade = 0f;
             _tooltipAnim = 0f;
             _tooltipText = null;
+            BringToForegroundSafe();
+            StartLoop();
+            RenderLayered(false);
+        }
+
+        public void ShowWhatsNewInstalled(ChangelogEntry entry, bool fetchRemoteNotes)
+        {
+            if (entry == null)
+            {
+                bool needsRemote;
+                entry = ChangelogData.ConsumePendingUpdate(out needsRemote);
+                fetchRemoteNotes = needsRemote;
+            }
+            _whatsNewEntry = entry;
+            _whatsNewInstalled = true;
+            _shownUpdatePct = 100f;
+            CommitNumberEdit();
+            _clScrollY = 0f;
+            _clScrollTarget = 0f;
+            if (!Visible || _closing)
+            {
+                ShowAnimated();
+                _tabIndicator = 4f;
+            }
+            _activeTab = 5;
+            _tabFade = 0f;
+            _tooltipAnim = 0f;
+            _tooltipText = null;
+            BringToForegroundSafe();
+            StartLoop();
+            RenderLayered(false);
+
+            if (fetchRemoteNotes && !_whatsNewRemoteStarted && _whatsNewEntry != null)
+            {
+                _whatsNewRemoteStarted = true;
+                string wantTag = _whatsNewEntry.Tag;
+                AppUpdater.FetchAllReleasesAsync(delegate(List<ChangelogEntry> remote)
+                {
+                    if (IsDisposed || !IsHandleCreated || remote == null || remote.Count == 0) return;
+                    ChangelogEntry match = null;
+                    for (int i = 0; i < remote.Count; i++)
+                    {
+                        if (remote[i] != null && string.Equals(remote[i].Tag, wantTag, StringComparison.OrdinalIgnoreCase))
+                        {
+                            match = remote[i];
+                            break;
+                        }
+                    }
+                    if (match == null || match.Highlights == null || match.Highlights.Length == 0) return;
+                    try
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            if (IsDisposed || !_whatsNewInstalled || _whatsNewEntry == null) return;
+                            if (!string.Equals(_whatsNewEntry.Tag, wantTag, StringComparison.OrdinalIgnoreCase)) return;
+                            match.IsCurrent = true;
+                            match.IsIncoming = false;
+                            _whatsNewEntry = match;
+                            if (Visible && _activeTab == 5 && !_closing) RenderLayered(false);
+                        }));
+                    }
+                    catch { }
+                });
+            }
+        }
+
+        private void BringToForegroundSafe()
+        {
             try
             {
                 TopMost = true;
@@ -319,8 +392,6 @@ namespace SpotifyVolumeKnob
                 Activate();
             }
             catch { }
-            StartLoop();
-            RenderLayered(false);
         }
 
         private void EnsureChangelogEntries()
@@ -851,7 +922,7 @@ namespace SpotifyVolumeKnob
             }
             else _clScrollY = _clScrollTarget;
 
-            if (_activeTab == 5 && _updater != null)
+            if (_activeTab == 5 && !_whatsNewInstalled && _updater != null)
             {
                 float targetPct = (_updater.Status == UpdateStatus.Installing) ? 100f : _updater.ProgressPercent;
                 if (Math.Abs(_shownUpdatePct - targetPct) > 0.2f)
@@ -1553,6 +1624,7 @@ namespace SpotifyVolumeKnob
                 int idx = (int)hit.Tag;
                 if (idx != _activeTab)
                 {
+                    if (idx < 4) _whatsNewInstalled = false;
                     _activeTab = idx;
                     _tabFade = 0f;
                     _tooltipAnim = 0f;
@@ -3092,8 +3164,9 @@ namespace SpotifyVolumeKnob
         {
             ChangelogEntry entry = _whatsNewEntry ?? ChangelogData.CreateFromUpdate(_updater != null ? _updater.Available : null);
             UpdateStatus st = (_updater != null) ? _updater.Status : UpdateStatus.Downloading;
-            bool isErr = (st == UpdateStatus.Error);
-            bool isInst = (st == UpdateStatus.Installing);
+            bool isDone = _whatsNewInstalled;
+            bool isErr = !isDone && (st == UpdateStatus.Error);
+            bool isInst = !isDone && (st == UpdateStatus.Installing);
 
             // 1. Hero update banner with live progress bar
             RectangleF hero = new RectangleF(body.X, body.Y, body.Width, 112f);
@@ -3106,8 +3179,8 @@ namespace SpotifyVolumeKnob
                 g.DrawPath(hr, hp);
             }
 
-            // Accent pill tag ("NEW UPDATE")
-            string tagTxt = Lang.T("cl.newupdate");
+            // Accent pill tag ("NEW UPDATE" / "UPDATED")
+            string tagTxt = isDone ? Lang.T("cl.updated.badge") : Lang.T("cl.newupdate");
             float tagW = Gfx.MeasureCrispWidth(g, tagTxt, _fBadge, _dpi) + 14f;
             RectangleF tagR = new RectangleF(hero.X + 18f, hero.Y + 16f, tagW, 20f);
             Color tagAccent = isErr ? Color.FromArgb(255, 228, 92, 92) : _accentShown;
@@ -3121,7 +3194,8 @@ namespace SpotifyVolumeKnob
             using (StringFormat csf = CenterFormat())
                 Gfx.DrawCrispText(g, tagTxt, _fBadge, Gfx.A(tagAccent, a), tagR, _dpi, csf);
 
-            string statusTxt = isErr ? Lang.T("upd.err.short")
+            string statusTxt = isDone ? Lang.T("cl.installed")
+                             : isErr ? Lang.T("upd.err.short")
                              : (isInst ? Lang.T("upd.installing")
                              : Lang.F("upd.downloading", (int)Math.Round(_shownUpdatePct)));
             float stW = Gfx.MeasureCrispWidth(g, statusTxt, _fSub, _dpi);
@@ -3136,7 +3210,7 @@ namespace SpotifyVolumeKnob
             using (GraphicsPath ptPath = Gfx.RoundRect(pTrack, 3f))
             using (SolidBrush ptBr = new SolidBrush(Color.FromArgb((int)(255 * a), 38, 38, 46)))
                 g.FillPath(ptBr, ptPath);
-            float frac = Gfx.Clamp01(_shownUpdatePct / 100f);
+            float frac = isDone ? 1f : Gfx.Clamp01(_shownUpdatePct / 100f);
             if (frac > 0.01f)
             {
                 RectangleF pFill = new RectangleF(pTrack.X, pTrack.Y, Math.Max(6f, pTrack.Width * frac), pTrack.Height);
@@ -3219,7 +3293,7 @@ namespace SpotifyVolumeKnob
                     g.DrawLine(up, gr.X, gr.Bottom - 2f, gr.Right - 2f, gr.Bottom - 2f);
             }
 
-            string note = Lang.T("cl.autorestart");
+            string note = isDone ? Lang.T("cl.allset") : Lang.T("cl.autorestart");
             float nw = Gfx.MeasureCrispWidth(g, note, _fBadge, _dpi);
             Gfx.DrawCrispText(g, note, _fBadge, Color.FromArgb((int)(255 * a), 130, 134, 146), body.Right - nw, fy + 5f, _dpi);
         }

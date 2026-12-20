@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace SpotifyVolumeKnob
@@ -23,6 +25,158 @@ namespace SpotifyVolumeKnob
     public static class ChangelogData
     {
         public const string AllReleasesUrl = "https://github.com/" + AppUpdater.RepoOwner + "/" + AppUpdater.RepoName + "/releases";
+
+        public static string PendingWhatsNewPath
+        {
+            get
+            {
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                return Path.Combine(Path.Combine(appData, "SpotiDial"), "pending_whatsnew.txt");
+            }
+        }
+
+        public static void SavePendingUpdate(UpdateInfo info)
+        {
+            SavePendingUpdateTo(PendingWhatsNewPath, info);
+        }
+
+        internal static void SavePendingUpdateTo(string path, UpdateInfo info)
+        {
+            if (string.IsNullOrEmpty(path) || info == null) return;
+            try
+            {
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+
+                StringBuilder sb = new StringBuilder();
+                sb.Append("tag=").Append(EscapeValue(info.Tag)).Append('\n');
+                sb.Append("version=").Append(EscapeValue(info.VersionText)).Append('\n');
+                sb.Append("url=").Append(EscapeValue(info.ReleaseUrl)).Append('\n');
+                sb.Append("notes=").Append(EscapeValue(info.ReleaseNotes)).Append('\n');
+
+                string tmp = path + ".tmp";
+                File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(tmp, path);
+            }
+            catch { }
+        }
+
+        internal static ChangelogEntry ReadAndDeletePending(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            string raw = null;
+            try
+            {
+                raw = File.ReadAllText(path, Encoding.UTF8);
+            }
+            catch { }
+            finally
+            {
+                try { File.Delete(path); } catch { }
+            }
+            if (string.IsNullOrEmpty(raw)) return null;
+
+            string tag = null;
+            string ver = null;
+            string url = null;
+            string notes = null;
+            string[] lines = raw.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string key = line.Substring(0, eq).Trim().ToLowerInvariant();
+                string val = UnescapeValue(line.Substring(eq + 1));
+                if (key == "tag") tag = val;
+                else if (key == "version") ver = val;
+                else if (key == "url") url = val;
+                else if (key == "notes") notes = val;
+            }
+
+            if (string.IsNullOrEmpty(tag) && string.IsNullOrEmpty(ver)) return null;
+
+            UpdateInfo info = new UpdateInfo();
+            info.Tag = !string.IsNullOrEmpty(tag) ? tag : ("v" + ver);
+            info.VersionText = !string.IsNullOrEmpty(ver) ? ver : info.Tag.TrimStart('v', 'V');
+            info.ReleaseUrl = url;
+            info.ReleaseNotes = notes;
+
+            ChangelogEntry e = CreateFromUpdate(info);
+            e.IsIncoming = false;
+            e.IsCurrent = true;
+            return e;
+        }
+
+        public static ChangelogEntry ConsumePendingUpdate(out bool needsRemoteFetch)
+        {
+            ChangelogEntry pending = ReadAndDeletePending(PendingWhatsNewPath);
+            if (pending != null)
+            {
+                string fallback = Lang.T("cl.fallback.note");
+                needsRemoteFetch = (pending.Highlights == null || pending.Highlights.Length == 0 ||
+                    (pending.Highlights.Length == 1 && pending.Highlights[0] == fallback));
+                return pending;
+            }
+
+            // Fallback when upgrading from an older release that did not save pending_whatsnew.txt
+            List<ChangelogEntry> builtIn = GetBuiltInHistory();
+            for (int i = 0; i < builtIn.Count; i++)
+            {
+                if (builtIn[i].IsCurrent)
+                {
+                    needsRemoteFetch = false;
+                    return builtIn[i];
+                }
+            }
+
+            string curText = AppUpdater.CurrentVersionText;
+            ChangelogEntry e = new ChangelogEntry();
+            e.Tag = "v" + curText;
+            e.VersionText = curText;
+            e.DateText = DateTime.Now.ToString("yyyy-MM-dd");
+            e.Title = "SpotiDial " + e.Tag;
+            e.ReleaseUrl = ReleaseUrlForTag(e.Tag);
+            e.Highlights = new string[] { Lang.T("cl.fallback.note") };
+            e.IsCurrent = true;
+            e.IsIncoming = false;
+            needsRemoteFetch = true;
+            return e;
+        }
+
+        private static string EscapeValue(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            StringBuilder sb = new StringBuilder(s.Length + 8);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '\\') sb.Append("\\\\");
+                else if (c == '\r') continue;
+                else if (c == '\n') sb.Append("\\n");
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static string UnescapeValue(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            StringBuilder sb = new StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '\\' && i + 1 < s.Length)
+                {
+                    char next = s[i + 1];
+                    if (next == 'n') { sb.Append('\n'); i++; continue; }
+                    if (next == '\\') { sb.Append('\\'); i++; continue; }
+                }
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
 
         public static string ReleaseUrlForTag(string tag)
         {
@@ -142,16 +296,16 @@ namespace SpotifyVolumeKnob
                 {
                     "Neues mattes Graphite-UI (4 Tabs) & eigenes Tray-Menü",
                     "4 wechselbare Schriften (Space Grotesk, Doto Rounded, Oxanium, Unbounded)",
-                    "Temporäre Tabs: Changelog (Timeline) & Was ist neu beim Updaten",
+                    "Temporäre Tabs: Changelog & Was ist neu (bleibt nach Update offen)",
                     "Vinyl-Skip-Animation (Tonarm ab/auf + altes/neues Cover) & Extra-Buttons",
-                    "Bis zu -84% CPU & -68% RAM durch dynamische FPS & Caching"
+                    "Bis zu -84% CPU & -68% RAM + globale Einstellungen in %AppData%\\SpotiDial"
                 } : new string[]
                 {
                     "Matte graphite Settings redesign (4 tabs) & custom Tray Menu",
                     "4 switchable fonts (Space Grotesk, Doto Rounded, Oxanium, Unbounded)",
-                    "Temporary Changelog timeline & What's new update showcase tabs",
+                    "Temporary Changelog & What's new tabs (persists after update restart)",
                     "Mechanical Vinyl skip swap animation (arm off/on + covers) & extra buttons",
-                    "Up to -84% CPU & -68% RAM via dynamic FPS & render caching"
+                    "Up to -84% CPU & -68% RAM + global settings in %AppData%\\SpotiDial"
                 }, curVer);
 
             Add(list, "v2.11.0", "2026-12-20",
