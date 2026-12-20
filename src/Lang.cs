@@ -53,7 +53,7 @@ namespace SpotifyVolumeKnob
         {
             Add("app.title", "Spotify Volume Knob", "Spotify Volume Knob");
             Add("app.short", "Volume Knob", "Volume Knob");
-            Add("tag.version", "v3.0", "v3.0");
+            Add("tag.version", "v3.1", "v3.1");
             Add("tag.portable", "Portable", "Portable");
             Add("tab.general", "General", "Allgemein");
             Add("tab.appearance", "Appearance", "Aussehen");
@@ -65,10 +65,17 @@ namespace SpotifyVolumeKnob
             Add("sub.overlay", "What shows up, and for how long", "Was erscheint und wie lange");
             Add("sub.style", "Look, color & placement", "Look, Farbe & Position");
             Add("sec.display", "DISPLAY", "ANZEIGE");
-            Add("sec.tuning", "SIZE & TIMING", "GRÖSSE & ZEIT");
+            Add("sec.tuning", "APPEARANCE & TIMING", "OPTIK & ZEIT");
             Add("lbl.size", "Overlay size", "Overlay-Größe");
             Add("lbl.autohide", "Auto-hide after", "Ausblenden nach");
             Add("lbl.sensitivity", "Audio sensitivity", "Audio-Empfindlichkeit");
+            Add("lbl.bgstyle", "Background", "Hintergrund");
+            Add("lbl.bgstyle.sub", "Glass: blurred desktop backdrop\nTinted: blurred glass tinted with accent color\nTransparent: no background or blur", "Glas: verschwommener Hintergrund\nGetönt: Glas leicht mit Akzentfarbe getönt\nTransparent: kein Hintergrund & keine Unschärfe");
+            Add("bg.glass", "Glass", "Glas");
+            Add("bg.tinted", "Tinted", "Getönt");
+            Add("bg.transparent", "Transparent", "Transparent");
+            Add("lbl.opacity", "Background opacity", "Hintergrund-Deckkraft");
+            Add("opacity.off", "Off", "Aus");
             Add("sub.controls", "Click any keycap to rebind", "Kürzel anklicken zum Ändern");
             Add("status.playing", "Playing", "Läuft");
             Add("status.paused", "Paused", "Pausiert");
@@ -224,6 +231,8 @@ namespace SpotifyVolumeKnob
             Add("reveal.off", "Off", "Aus");
             Add("reveal.hover", "Hover", "Hover");
             Add("reveal.always", "Always", "Immer");
+            Add("tog.on", "ON", "AN");
+            Add("tog.off", "OFF", "AUS");
 
             Add("upd.title", "Update v{0}", "Update v{0}");
             Add("upd.sub", "Download & install", "Laden & installieren");

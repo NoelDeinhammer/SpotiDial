@@ -36,6 +36,13 @@ namespace SpotifyVolumeKnob
         Always
     }
 
+    public enum OverlayBackgroundMode
+    {
+        Glass,
+        Tinted,
+        Transparent
+    }
+
     public enum AppFont
     {
         SpaceGrotesk,
@@ -71,6 +78,8 @@ namespace SpotifyVolumeKnob
         public int OsdScalePercent { get; set; }
         public int AutoHideMs { get; set; }
         public int AudioSensitivityPercent { get; set; }
+        public OverlayBackgroundMode BackgroundMode { get; set; }
+        public int OverlayOpacityPercent { get; set; }
         public string Language { get; set; }
         public bool HasCustomPosition { get; set; }
         public int CardX { get; set; }
@@ -102,6 +111,8 @@ namespace SpotifyVolumeKnob
             OsdScalePercent = 100;
             AutoHideMs = 1600;
             AudioSensitivityPercent = 150;
+            BackgroundMode = OverlayBackgroundMode.Glass;
+            OverlayOpacityPercent = 75;
             Language = Lang.DetectDefault();
             HasCustomPosition = false;
             CardX = 0;
@@ -382,6 +393,15 @@ namespace SpotifyVolumeKnob
                         case "audiosensitivity":
                             if (int.TryParse(val, out iv) && iv >= 50 && iv <= 300) s.AudioSensitivityPercent = iv;
                             break;
+                        case "overlaybackgroundmode":
+                            {
+                                OverlayBackgroundMode bm;
+                                if (Enum.TryParse<OverlayBackgroundMode>(val, true, out bm)) s.BackgroundMode = bm;
+                                break;
+                            }
+                        case "overlayopacity":
+                            if (int.TryParse(val, out iv) && iv >= 0 && iv <= 100) s.OverlayOpacityPercent = iv;
+                            break;
                         case "language":
                             s.Language = val == "de" ? "de" : "en";
                             break;
@@ -462,6 +482,8 @@ namespace SpotifyVolumeKnob
             sb.AppendLine("OsdScale=" + OsdScalePercent.ToString());
             sb.AppendLine("AutoHideMs=" + AutoHideMs.ToString());
             sb.AppendLine("AudioSensitivity=" + AudioSensitivityPercent.ToString());
+            sb.AppendLine("OverlayBackgroundMode=" + BackgroundMode.ToString());
+            sb.AppendLine("OverlayOpacity=" + OverlayOpacityPercent.ToString());
             sb.AppendLine("Language=" + Language);
             sb.AppendLine("HasCustomPosition=" + HasCustomPosition.ToString());
             sb.AppendLine("CardX=" + CardX.ToString());

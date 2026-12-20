@@ -482,7 +482,7 @@ namespace SpotifyVolumeKnob
 
                         DrawIcon(g, entry.Icon, r.X + 9f, r.Y + (r.Height - 13f) * 0.5f, iconCol);
 
-                        float rightReserve = (entry.Kind == TrayMenuItemKind.Toggle) ? 44f : (isUpdate ? 20f : 10f);
+                        float rightReserve = (entry.Kind == TrayMenuItemKind.Toggle) ? 54f : (isUpdate ? 20f : 10f);
                         RectangleF textRect = new RectangleF(r.X + 30f, r.Y, r.Width - 30f - rightReserve, r.Height);
                         Font f = (entry.Primary || isUpdate) ? _fItemMed : _fItem;
                         using (StringFormat sf = LeftMidFormat())
@@ -492,22 +492,56 @@ namespace SpotifyVolumeKnob
 
                         if (entry.Kind == TrayMenuItemKind.Toggle)
                         {
-                            // Clean mini toggle switch (replaces dead left checkmark column)
-                            RectangleF tr = new RectangleF(r.Right - 36f, r.Y + (r.Height - 16f) * 0.5f, 28f, 16f);
-                            using (GraphicsPath tp = Gfx.RoundRect(tr, 8f))
-                            using (SolidBrush tb = new SolidBrush(entry.Checked ? _accent : Color.FromArgb(255, 42, 42, 49)))
+                            // Matching mini Dual-Blade Mechanical Shutter switch
+                            RectangleF tr = new RectangleF(r.Right - 46f, r.Y + (r.Height - 18f) * 0.5f, 38f, 18f);
+                            float tRad = 5f;
+                            using (GraphicsPath tp = Gfx.RoundRect(tr, tRad))
                             {
-                                g.FillPath(tb, tp);
+                                GraphicsState tst = g.Save();
+                                g.SetClip(tp, CombineMode.Intersect);
+                                float halfW = tr.Width * 0.5f;
+                                float peek = (!entry.Checked && hov) ? 2.5f : 0f;
+                                if (entry.Checked || peek > 0.1f)
+                                {
+                                    using (SolidBrush cb = new SolidBrush(_accent)) g.FillRectangle(cb, tr);
+                                }
                                 if (!entry.Checked)
                                 {
-                                    using (Pen tpen = new Pen(Color.FromArgb(255, 58, 58, 67), 1f)) g.DrawPath(tpen, tp);
+                                    Color bf = hov ? Color.FromArgb(255, 42, 42, 52) : Color.FromArgb(255, 32, 32, 39);
+                                    float seal = (peek <= 0.1f) ? 0.6f : 0f;
+                                    using (SolidBrush bb = new SolidBrush(bf))
+                                    {
+                                        g.FillRectangle(bb, tr.X - peek, tr.Y, halfW + seal, tr.Height);
+                                        g.FillRectangle(bb, tr.X + halfW + peek - seal, tr.Y, halfW + seal, tr.Height);
+                                    }
+                                    if (peek <= 0.1f)
+                                    {
+                                        using (Pen sm = new Pen(Color.FromArgb(115, 0, 0, 0), 1f))
+                                            g.DrawLine(sm, tr.X + halfW, tr.Y + 2f, tr.X + halfW, tr.Bottom - 2f);
+                                    }
+                                    else
+                                    {
+                                        using (Pen lp = new Pen(Color.FromArgb(65, 255, 255, 255), 1f))
+                                        {
+                                            g.DrawLine(lp, tr.X + halfW - peek - 0.5f, tr.Y, tr.X + halfW - peek - 0.5f, tr.Bottom);
+                                            g.DrawLine(lp, tr.X + halfW + peek + 0.5f, tr.Y, tr.X + halfW + peek + 0.5f, tr.Bottom);
+                                        }
+                                    }
                                 }
-                            }
-                            float ks = 10f;
-                            float kx = entry.Checked ? (tr.Right - ks - 3f) : (tr.X + 3f);
-                            using (SolidBrush kb = new SolidBrush(entry.Checked ? Gfx.ContrastText(_accent) : Color.FromArgb(255, 214, 214, 222)))
-                            {
-                                g.FillEllipse(kb, kx, tr.Y + 3f, ks, ks);
+                                else
+                                {
+                                    Color ctxt = Gfx.ContrastText(_accent);
+                                    using (Pen bar = new Pen(ctxt, 1.7f))
+                                    {
+                                        bar.StartCap = LineCap.Round;
+                                        bar.EndCap = LineCap.Round;
+                                        float midX = tr.X + tr.Width * 0.5f;
+                                        g.DrawLine(bar, midX, tr.Y + 5f, midX, tr.Bottom - 5f);
+                                    }
+                                }
+                                g.Restore(tst);
+                                Color rCol = entry.Checked ? Gfx.Lighten(_accent, 0.18f) : Color.FromArgb(255, 56, 56, 68);
+                                using (Pen rp = new Pen(Gfx.WithA(rCol, entry.Checked ? 175 : 255), 1f)) g.DrawPath(rp, tp);
                             }
                         }
                         else if (isUpdate)
