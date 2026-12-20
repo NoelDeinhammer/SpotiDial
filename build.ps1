@@ -144,9 +144,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "Compilation failed with exit code $LASTEXITCODE"
 }
 
-# Remove temp icon before zipping so ZIP only contains SpotifyVolumeKnob.exe + LIESMICH.txt
+# Remove temp icon before zipping so ZIP only contains SpotifyVolumeKnob.exe + README.txt
 Remove-Item $icoPath -Force
-Copy-Item (Join-Path $root "LIESMICH.txt") (Join-Path $stageDir "LIESMICH.txt") -Force
+Copy-Item (Join-Path $root "README.txt") (Join-Path $stageDir "README.txt") -Force
 
 if (Test-Path $zipPath) {
     Remove-Item $zipPath -Force

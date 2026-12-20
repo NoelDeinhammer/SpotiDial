@@ -24,7 +24,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 Produces:
 - `SpotifyVolumeKnob.exe`
-- `SpotifyVolumeKnob-Portable.zip` (`SpotifyVolumeKnob.exe` + `LIESMICH.txt`)
+- `SpotifyVolumeKnob-Portable.zip` (`SpotifyVolumeKnob.exe` + `README.txt`)
 
 ## Downloads & Releases
 Prebuilt portable binaries (including archived older builds from `v2.2.0` onward) are published on the [Releases](../../releases) page.
