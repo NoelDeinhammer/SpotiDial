@@ -93,28 +93,18 @@ namespace SpotifyVolumeKnob
         private readonly AppUpdater _updater;
         private readonly VolumeFader _fader;
         private readonly NotifyIcon _trayIcon;
-        private readonly DarkMenuRenderer _menuRenderer;
+        private readonly TrayMenuForm _trayMenu;
         private Icon _customIcon;
         private Color _lastTrayAccent = Color.Empty;
         private SettingsForm _settingsForm;
         private System.Windows.Forms.Timer _startupTrimTimer;
-
-        private ToolStripMenuItem _headerItem;
-        private ToolStripMenuItem _openSettingsItem;
-        private ToolStripMenuItem _moveOverlayItem;
-        private ToolStripMenuItem _previewItem;
-        private ToolStripMenuItem _reloadHooksItem;
-        private ToolStripMenuItem _checkUpdatesItem;
-        private ToolStripMenuItem _updateAvailableItem;
-        private ToolStripMenuItem _osdItem;
-        private ToolStripMenuItem _startupItem;
-        private ToolStripMenuItem _exitItem;
 
         public TrayAppContext(float dpi, bool justUpdated)
         {
             _dpi = dpi;
             _settings = AppSettings.LoadWithRecovery(dpi, justUpdated);
             Lang.Current = _settings.Language;
+            Gfx.ActiveFont = _settings.UiFont;
 
             // Hidden control on the UI thread for safe BeginInvoke from the input hook thread
             _uiInvoker = new Control();
@@ -122,7 +112,7 @@ namespace SpotifyVolumeKnob
 
             _sharedBackdrop = new BackdropCapture(1.32f);
             _osd = new VolumeOsdForm(_dpi, _sharedBackdrop);
-            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode, _settings.AlwaysShowOverlay, _settings.AudioSensitivityPercent);
+            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode, _settings.AlwaysShowOverlay, _settings.AudioSensitivityPercent, _settings.ShowExtraControls);
             _osd.LoadSavedPosition(_settings.HasCustomPosition, _settings.CardX, _settings.CardY);
             _osd.PositionCommitted += OnOverlayPositionCommitted;
             _osd.HiddenIdle += OnWindowHiddenIdle;
@@ -141,6 +131,11 @@ namespace SpotifyVolumeKnob
             _updater.UpdateFound += delegate(UpdateInfo info)
             {
                 _trayIcon.ShowBalloonTip(4000, Lang.T("app.title"), Lang.F("upd.found", info.VersionText), ToolTipIcon.Info);
+            };
+            _updater.DownloadStarted += delegate(UpdateInfo info)
+            {
+                EnsureSettingsForm();
+                _settingsForm.ShowWhatsNewTab(info);
             };
             _updater.ManualCheckCompleted += delegate(bool found, string msg)
             {
@@ -165,15 +160,19 @@ namespace SpotifyVolumeKnob
             _input.Configure(_settings.Bindings, _settings.MainHold, _settings.MouseWheelEnabled);
             _input.ActionTriggered += OnActionTriggered;
 
-            _menuRenderer = new DarkMenuRenderer(_settings.Accent);
+            _trayMenu = new TrayMenuForm(_dpi);
+            _trayMenu.Accent = _settings.Accent;
             _customIcon = CreateTrayIcon(_settings.Accent);
 
             _trayIcon = new NotifyIcon();
             _trayIcon.Icon = _customIcon;
-            _trayIcon.ContextMenuStrip = BuildContextMenu();
             _trayIcon.MouseClick += delegate(object sender, MouseEventArgs e)
             {
                 if (e.Button == MouseButtons.Left) ToggleSettingsFlyout();
+            };
+            _trayIcon.MouseUp += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Right) ShowTrayMenu();
             };
             _trayIcon.DoubleClick += delegate { OpenSettingsWindow(); };
             _trayIcon.Visible = true;
@@ -211,9 +210,11 @@ namespace SpotifyVolumeKnob
                 _startupTrimTimer.Stop();
                 _startupTrimTimer.Dispose();
                 _startupTrimTimer = null;
-                if (!_osd.IsOverlayVisible && (_settingsForm == null || _settingsForm.IsDisposed || !_settingsForm.Visible))
+                bool settingsHidden = (_settingsForm == null || _settingsForm.IsDisposed || !_settingsForm.Visible);
+                if (settingsHidden)
                 {
-                    _sharedBackdrop.ReleaseAll();
+                    if (!_osd.IsOverlayVisible) _sharedBackdrop.ReleaseAll();
+                    // Trim cold JIT/startup/WinRT pages even when AlwaysShowOverlay stays visible!
                     MemoryOptimizer.TrimIdle(true);
                 }
             };
@@ -222,9 +223,10 @@ namespace SpotifyVolumeKnob
 
         private void OnWindowHiddenIdle()
         {
-            if (!_osd.IsOverlayVisible && (_settingsForm == null || _settingsForm.IsDisposed || !_settingsForm.Visible))
+            bool settingsHidden = (_settingsForm == null || _settingsForm.IsDisposed || !_settingsForm.Visible);
+            if (settingsHidden)
             {
-                _sharedBackdrop.ReleaseAll();
+                if (!_osd.IsOverlayVisible) _sharedBackdrop.ReleaseAll();
                 MemoryOptimizer.TrimIdle(false);
             }
         }
@@ -579,7 +581,7 @@ namespace SpotifyVolumeKnob
         private void UpdateTrayAccent()
         {
             Color eff = EffectiveAccent();
-            _menuRenderer.Accent = eff;
+            _trayMenu.Accent = eff;
             if (_lastTrayAccent.ToArgb() == eff.ToArgb() && _customIcon != null) return;
             _lastTrayAccent = eff;
 
@@ -592,8 +594,10 @@ namespace SpotifyVolumeKnob
         private void OnSettingsChanged()
         {
             Lang.Current = _settings.Language;
+            Gfx.ActiveFont = _settings.UiFont;
+            _trayMenu.RefreshFonts();
             _input.Configure(_settings.Bindings, _settings.MainHold, _settings.MouseWheelEnabled);
-            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode, _settings.AlwaysShowOverlay, _settings.AudioSensitivityPercent);
+            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode, _settings.AlwaysShowOverlay, _settings.AudioSensitivityPercent, _settings.ShowExtraControls);
             if (_settings.ShowOsd && _settings.AlwaysShowOverlay) _osd.EnsureAlwaysVisible();
             else if (!_settings.ShowOsd && _osd.IsOverlayVisible) _osd.HideImmediately();
             _osd.RefreshLanguage();
@@ -602,109 +606,77 @@ namespace SpotifyVolumeKnob
             RefreshTrayUi();
         }
 
-        private ContextMenuStrip BuildContextMenu()
+        private void ShowTrayMenu()
         {
-            ContextMenuStrip menu = new ContextMenuStrip();
-            menu.Renderer = _menuRenderer;
-            menu.BackColor = Color.FromArgb(22, 24, 30);
-            menu.ForeColor = Color.FromArgb(240, 242, 248);
-            menu.Font = new Font("Segoe UI", 9.0f, FontStyle.Regular);
-            menu.ShowImageMargin = true;
-            menu.Padding = new Padding(4, 6, 4, 6);
+            if (_trayMenu.Visible)
+            {
+                _trayMenu.Dismiss();
+                return;
+            }
+            if (_trayMenu.RecentlyClosed) return;
 
-            _headerItem = new ToolStripMenuItem();
-            _headerItem.Enabled = false;
-            _headerItem.Font = new Font("Segoe UI Semibold", 9.0f, FontStyle.Regular);
-            menu.Items.Add(_headerItem);
-            menu.Items.Add(new ToolStripSeparator());
+            string hk = Lang.HoldName(_settings.MainHold, _settings.MainHold);
+            _trayMenu.Accent = EffectiveAccent();
+            _trayMenu.SetHeader(Lang.T("app.title"), hk);
 
-            _openSettingsItem = new ToolStripMenuItem();
-            _openSettingsItem.Font = new Font("Segoe UI Semibold", 9.0f, FontStyle.Regular);
-            _openSettingsItem.Click += delegate { OpenSettingsWindow(); };
-            menu.Items.Add(_openSettingsItem);
+            System.Collections.Generic.List<TrayMenuEntry> items = new System.Collections.Generic.List<TrayMenuEntry>();
 
-            _moveOverlayItem = new ToolStripMenuItem();
-            _moveOverlayItem.Click += delegate { _osd.EnterMoveMode(); };
-            menu.Items.Add(_moveOverlayItem);
+            TrayMenuEntry openEntry = new TrayMenuEntry("settings", Lang.T("tray.settings"), "settings", TrayMenuItemKind.Action, delegate { OpenSettingsWindow(); });
+            openEntry.Primary = true;
+            openEntry.SeparatorBefore = true;
+            items.Add(openEntry);
 
-            _previewItem = new ToolStripMenuItem();
-            _previewItem.Click += delegate { _osd.ShowPreview(); };
-            menu.Items.Add(_previewItem);
-
-            _reloadHooksItem = new ToolStripMenuItem();
-            _reloadHooksItem.Click += delegate
+            items.Add(new TrayMenuEntry("move", Lang.T("tray.move"), "move", TrayMenuItemKind.Action, delegate { _osd.EnterMoveMode(); }));
+            items.Add(new TrayMenuEntry("preview", Lang.T("tray.preview"), "preview", TrayMenuItemKind.Action, delegate { _osd.ShowPreview(); }));
+            items.Add(new TrayMenuEntry("reload", Lang.T("tray.reload"), "reload", TrayMenuItemKind.Action, delegate
             {
                 _input.ReinstallHooks();
                 _osd.ShowPreview();
-            };
-            menu.Items.Add(_reloadHooksItem);
+            }));
+            items.Add(new TrayMenuEntry("checkupd", Lang.T("upd.check"), "update", TrayMenuItemKind.Action, delegate { _updater.CheckNow(true); }));
 
-            _checkUpdatesItem = new ToolStripMenuItem();
-            _checkUpdatesItem.Click += delegate { _updater.CheckNow(true); };
-            menu.Items.Add(_checkUpdatesItem);
+            bool showUpd = (_updater != null && _updater.Available != null &&
+                (_updater.Status == UpdateStatus.Available || _updater.Status == UpdateStatus.Error));
+            if (showUpd)
+            {
+                items.Add(new TrayMenuEntry("update", Lang.F("upd.tray.update", _updater.Available.VersionText), "update", TrayMenuItemKind.Update, delegate { _updater.StartDownloadAndInstall(); }));
+            }
 
-            _updateAvailableItem = new ToolStripMenuItem();
-            _updateAvailableItem.Font = new Font("Segoe UI Semibold", 9.0f, FontStyle.Regular);
-            _updateAvailableItem.Visible = false;
-            _updateAvailableItem.Click += delegate { _updater.StartDownloadAndInstall(); };
-            menu.Items.Add(_updateAvailableItem);
-
-            menu.Items.Add(new ToolStripSeparator());
-
-            _osdItem = new ToolStripMenuItem();
-            _osdItem.Click += delegate
+            TrayMenuEntry osdEntry = new TrayMenuEntry("osd", Lang.T("tray.osd"), "overlay", TrayMenuItemKind.Toggle, delegate
             {
                 _settings.ShowOsd = !_settings.ShowOsd;
                 _settings.Save();
                 OnSettingsChanged();
                 if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.SyncFromSettings();
-            };
-            menu.Items.Add(_osdItem);
+            });
+            osdEntry.Checked = _settings.ShowOsd;
+            osdEntry.SeparatorBefore = true;
+            items.Add(osdEntry);
 
-            _startupItem = new ToolStripMenuItem();
-            _startupItem.Click += delegate
+            TrayMenuEntry startupEntry = new TrayMenuEntry("startup", Lang.T("tray.startup"), "startup", TrayMenuItemKind.Toggle, delegate
             {
                 AppSettings.SetStartupEnabled(!AppSettings.IsStartupEnabled());
                 RefreshTrayUi();
                 if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.SyncFromSettings();
-            };
-            menu.Items.Add(_startupItem);
+            });
+            startupEntry.Checked = AppSettings.IsStartupEnabled();
+            items.Add(startupEntry);
 
-            menu.Items.Add(new ToolStripSeparator());
-
-            _exitItem = new ToolStripMenuItem();
-            _exitItem.Click += delegate
+            TrayMenuEntry exitEntry = new TrayMenuEntry("exit", Lang.T("tray.exit"), "exit", TrayMenuItemKind.Danger, delegate
             {
                 _trayIcon.Visible = false;
                 ExitThread();
-            };
-            menu.Items.Add(_exitItem);
+            });
+            exitEntry.SeparatorBefore = true;
+            items.Add(exitEntry);
 
-            return menu;
+            _trayMenu.SetEntries(items);
+            _trayMenu.ShowAtCursor(Cursor.Position);
         }
 
         private void RefreshTrayUi()
         {
             string hk = Lang.HoldName(_settings.MainHold, _settings.MainHold);
-            _headerItem.Text = Lang.F("tray.header", hk);
-            _openSettingsItem.Text = Lang.T("tray.settings");
-            _moveOverlayItem.Text = Lang.T("tray.move");
-            _previewItem.Text = Lang.T("tray.preview");
-            _reloadHooksItem.Text = Lang.T("tray.reload");
-            _checkUpdatesItem.Text = Lang.T("upd.check");
-            bool showUpd = (_updater != null && _updater.Available != null &&
-                (_updater.Status == UpdateStatus.Available || _updater.Status == UpdateStatus.Error));
-            _updateAvailableItem.Visible = showUpd;
-            if (showUpd)
-            {
-                _updateAvailableItem.Text = Lang.F("upd.tray.update", _updater.Available.VersionText);
-            }
-            _osdItem.Text = Lang.T("tray.osd");
-            _osdItem.Checked = _settings.ShowOsd;
-            _startupItem.Text = Lang.T("tray.startup");
-            _startupItem.Checked = AppSettings.IsStartupEnabled();
-            _exitItem.Text = Lang.T("tray.exit");
-
             string tip = Lang.F("tray.tooltip", hk);
             if (tip.Length > 63) tip = tip.Substring(0, 63);
             _trayIcon.Text = tip;
@@ -763,6 +735,7 @@ namespace SpotifyVolumeKnob
                 SpotifyAudioController.Shutdown();
                 _trayIcon.Visible = false;
                 _trayIcon.Dispose();
+                if (_trayMenu != null) _trayMenu.Dispose();
                 _osd.Dispose();
                 if (_settingsForm != null) _settingsForm.Dispose();
                 _sharedBackdrop.Dispose();
@@ -771,70 +744,5 @@ namespace SpotifyVolumeKnob
             }
             base.Dispose(disposing);
         }
-    }
-
-    internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
-    {
-        public Color Accent { get; set; }
-
-        public DarkMenuRenderer(Color accent) : base(new DarkColorTable())
-        {
-            Accent = accent;
-        }
-
-        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            RectangleF r = new RectangleF(4, 1, e.Item.Width - 8, e.Item.Height - 2);
-
-            if (e.Item.Selected && e.Item.Enabled)
-            {
-                using (GraphicsPath path = Gfx.RoundRect(r, 7f))
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(46, 50, 62)))
-                {
-                    g.FillPath(b, path);
-                }
-            }
-        }
-
-        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
-        {
-            e.TextColor = !e.Item.Enabled ? Gfx.Lighten(Accent, 0.15f) : Color.FromArgb(240, 242, 248);
-            base.OnRenderItemText(e);
-        }
-
-        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle r = e.ImageRectangle;
-            using (Pen p = new Pen(Accent, 2.1f))
-            {
-                p.StartCap = LineCap.Round;
-                p.EndCap = LineCap.Round;
-                g.DrawLine(p, r.Left + 3, r.Top + r.Height / 2, r.Left + 6, r.Bottom - 4);
-                g.DrawLine(p, r.Left + 6, r.Bottom - 4, r.Right - 3, r.Top + 4);
-            }
-        }
-
-        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
-        {
-            using (Pen p = new Pen(Color.FromArgb(44, 47, 56), 1f))
-            {
-                int y = e.Item.Height / 2;
-                e.Graphics.DrawLine(p, 10, y, e.Item.Width - 10, y);
-            }
-        }
-    }
-
-    internal sealed class DarkColorTable : ProfessionalColorTable
-    {
-        public override Color ToolStripDropDownBackground { get { return Color.FromArgb(22, 24, 30); } }
-        public override Color ImageMarginGradientBegin { get { return Color.FromArgb(22, 24, 30); } }
-        public override Color ImageMarginGradientMiddle { get { return Color.FromArgb(22, 24, 30); } }
-        public override Color ImageMarginGradientEnd { get { return Color.FromArgb(22, 24, 30); } }
-        public override Color MenuBorder { get { return Color.FromArgb(52, 56, 68); } }
-        public override Color MenuItemBorder { get { return Color.Transparent; } }
     }
 }

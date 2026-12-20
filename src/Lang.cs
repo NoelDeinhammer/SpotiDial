@@ -53,13 +53,22 @@ namespace SpotifyVolumeKnob
         {
             Add("app.title", "Spotify Volume Knob", "Spotify Volume Knob");
             Add("app.short", "Volume Knob", "Volume Knob");
-            Add("tag.version", "v2.11", "v2.11");
+            Add("tag.version", "v3.0", "v3.0");
             Add("tag.portable", "Portable", "Portable");
             Add("tab.general", "General", "Allgemein");
             Add("tab.appearance", "Appearance", "Aussehen");
             Add("tab.controls", "Shortcuts", "Kürzel");
             Add("sub.general", "Hotkeys, behavior & language", "Tasten, Verhalten & Sprache");
             Add("sub.appearance", "Glass style, cover & placement", "Glas-Stil, Cover & Position");
+            Add("tab.overlay", "Overlay", "Overlay");
+            Add("tab.style", "Style", "Stil");
+            Add("sub.overlay", "What shows up, and for how long", "Was erscheint und wie lange");
+            Add("sub.style", "Look, color & placement", "Look, Farbe & Position");
+            Add("sec.display", "DISPLAY", "ANZEIGE");
+            Add("sec.tuning", "SIZE & TIMING", "GRÖSSE & ZEIT");
+            Add("lbl.size", "Overlay size", "Overlay-Größe");
+            Add("lbl.autohide", "Auto-hide after", "Ausblenden nach");
+            Add("lbl.sensitivity", "Audio sensitivity", "Audio-Empfindlichkeit");
             Add("sub.controls", "Click any keycap to rebind", "Kürzel anklicken zum Ändern");
             Add("status.playing", "Playing", "Läuft");
             Add("status.paused", "Paused", "Pausiert");
@@ -84,7 +93,7 @@ namespace SpotifyVolumeKnob
             Add("opt.wheel.sub", "Hold hotkey + scroll to change Spotify volume", "Halte-Taste + Scrollen ändert die Spotify-Lautstärke");
             Add("opt.startup", "Start with Windows", "Mit Windows starten");
             Add("opt.startup.sub", "Launch quietly in the system tray", "Startet leise im Infobereich");
-            Add("opt.pausezero", "Auto-pause at 0%", "Auto-Pause bei 0 %");
+            Add("opt.pausezero", "Auto-pause at 0%", "Auto-Pause bei 0%");
             Add("opt.pausezero.sub", "Pause at 0% and resume when turning volume up", "Bei 0 % pausieren & beim Hochdrehen fortsetzen");
             Add("gen.tip", "Tip: double-click the tray icon to open these settings.", "Tipp: Doppelklick auf das Tray-Symbol öffnet diese Einstellungen.");
 
@@ -110,6 +119,11 @@ namespace SpotifyVolumeKnob
             Add("sec.colormode", "PILL COLOR", "PILLEN-FARBE");
             Add("color.cover", "Cover color", "Cover-Farbe");
             Add("color.fixed", "Fixed color", "Feste Farbe");
+            Add("sec.font", "FONT", "SCHRIFTART");
+            Add("font.SpaceGrotesk", "Space Grotesk", "Space Grotesk");
+            Add("font.Doto", "Doto", "Doto");
+            Add("font.Oxanium", "Oxanium", "Oxanium");
+            Add("font.Unbounded", "Unbounded", "Unbounded");
             Add("sec.size", "SIZE", "GRÖSSE");
             Add("sec.autohide", "AUTO-HIDE AFTER", "AUSBLENDEN NACH");
             Add("sec.sensitivity", "AUDIO SENSITIVITY", "AUDIO-EMPFINDLICHKEIT");
@@ -199,11 +213,14 @@ namespace SpotifyVolumeKnob
 
             Add("lang.de", "Deutsch", "Deutsch");
             Add("lang.en", "English", "English");
-            Add("ctl.custompresets", "Custom presets", "Eigene Presets");
+            Add("ctl.custompresets", "Custom volume presets", "Eigene Lautstärke-Presets");
             Add("ctl.custompresets.hint", "Standard: 25 / 50 / 75 / 100%", "Standard: 25 / 50 / 75 / 100 %");
             Add("ctl.preset.custom", "Preset {0}", "Preset {0}");
+            Add("btn.default", "Default", "Standard");
             Add("sec.osdcontrols", "PLAYBACK CONTROLS", "WIEDERGABE");
             Add("sec.osdprogress", "PROGRESS & TIME", "FORTSCHRITT");
+            Add("opt.extracontrols", "Extra playback buttons", "Zusätzliche Buttons");
+            Add("opt.extracontrols.sub", "Show shuffle, repeat & like buttons in overlay", "Zufall, Wiederholen & Gefällt-mir im Overlay anzeigen");
             Add("reveal.off", "Off", "Aus");
             Add("reveal.hover", "Hover", "Hover");
             Add("reveal.always", "Always", "Immer");
@@ -223,6 +240,22 @@ namespace SpotifyVolumeKnob
             Add("upd.verifyfail", "File check failed.", "Dateiprüfung fehlgeschlagen.");
             Add("upd.writefail", "No write access.", "Kein Schreibzugriff.");
             Add("upd.updated", "Updated to v{0}.", "Auf v{0} aktualisiert.");
+            Add("cl.upd.title", "Updating to v{0}", "Update auf v{0}");
+            Add("cl.keychanges", "KEY CHANGES", "WICHTIGE ÄNDERUNGEN");
+            Add("cl.full.github", "Full changelog on GitHub ↗", "Vollständiges Changelog auf GitHub ↗");
+            Add("cl.all.github", "All releases on GitHub ↗", "Alle Releases auf GitHub ↗");
+            Add("cl.hide", "Hide", "Ausblenden");
+            Add("cl.close", "Close", "Schließen");
+            Add("cl.history.title", "Changelog", "Changelog");
+            Add("cl.count", "{0} versions", "{0} Versionen");
+            Add("cl.current", "CURRENT", "AKTUELL");
+            Add("cl.tip", "View changelog", "Changelog anzeigen");
+            Add("cl.fallback.note", "Open the full release notes on GitHub for details.", "Öffne die vollständigen Release-Notes auf GitHub für Details.");
+            Add("tab.changelog", "Changelog", "Changelog");
+            Add("tab.whatsnew", "What's new", "Was ist neu");
+            Add("cl.newupdate", "NEW UPDATE", "NEUES UPDATE");
+            Add("cl.highlights", "WHAT'S NEW", "NEU IN DIESER VERSION");
+            Add("cl.autorestart", "Restarts automatically when ready", "Startet danach automatisch neu");
         }
 
         public static string ActionName(ActionKind a)
