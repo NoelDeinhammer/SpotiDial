@@ -164,6 +164,29 @@ namespace SpotifyVolumeKnob
             });
         }
 
+        public static void SeekAsync(double positionSec, Action<bool> onDone)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = false;
+                try
+                {
+                    GlobalSystemMediaTransportControlsSessionManager mgr = AwaitWinRt(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
+                    if (mgr != null)
+                    {
+                        GlobalSystemMediaTransportControlsSession session = FindSpotifySmtcSession(mgr);
+                        if (session != null)
+                        {
+                            long ticks = (long)Math.Round(Math.Max(0.0, positionSec) * 10000000.0);
+                            ok = AwaitWinRt(session.TryChangePlaybackPositionAsync(ticks));
+                        }
+                    }
+                }
+                catch { }
+                if (onDone != null) onDone(ok);
+            });
+        }
+
         private static GlobalSystemMediaTransportControlsSession FindSpotifySmtcSession(GlobalSystemMediaTransportControlsSessionManager mgr)
         {
             try

@@ -385,6 +385,59 @@ namespace SpotifyVolumeKnob
         public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+            public RECT(int left, int top, int right, int bottom)
+            {
+                Left = left; Top = top; Right = right; Bottom = bottom;
+            }
+        }
+
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr CreateFontW(
+            int cHeight, int cWidth, int cEscapement, int cOrientation, int cWeight,
+            uint bItalic, uint bUnderline, uint bStrikeOut, uint iCharSet,
+            uint iOutPrecision, uint iClipPrecision, uint iQuality, uint iPitchAndFamily, string pszFaceName);
+
+        [DllImport("gdi32.dll")]
+        public static extern int SetBkMode(IntPtr hdc, int mode);
+
+        [DllImport("gdi32.dll")]
+        public static extern uint SetTextColor(IntPtr hdc, uint color);
+
+        [DllImport("gdi32.dll")]
+        public static extern int SaveDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool RestoreDC(IntPtr hdc, int savedDC);
+
+        [DllImport("gdi32.dll")]
+        public static extern int IntersectClipRect(IntPtr hdc, int left, int top, int right, int bottom);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int DrawTextW(IntPtr hdc, string lpchText, int cchText, ref RECT lprc, uint format);
+
+        public const int GDI_TRANSPARENT = 1;
+        public const uint DEFAULT_CHARSET = 1;
+        public const uint CLEARTYPE_QUALITY = 5;
+        public const uint CLEARTYPE_NATURAL_QUALITY = 6;
+
+        public const uint DT_LEFT = 0x00000000;
+        public const uint DT_CENTER = 0x00000001;
+        public const uint DT_RIGHT = 0x00000002;
+        public const uint DT_VCENTER = 0x00000004;
+        public const uint DT_BOTTOM = 0x00000008;
+        public const uint DT_SINGLELINE = 0x00000020;
+        public const uint DT_NOCLIP = 0x00000100;
+        public const uint DT_CALCRECT = 0x00000400;
+        public const uint DT_NOPREFIX = 0x00000800;
+        public const uint DT_END_ELLIPSIS = 0x00008000;
+
         public static void MoveWindowFast(IntPtr hwnd, Point topLeft)
         {
             SetWindowPos(hwnd, IntPtr.Zero, topLeft.X, topLeft.Y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);

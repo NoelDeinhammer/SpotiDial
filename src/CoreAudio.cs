@@ -112,6 +112,57 @@ namespace SpotifyVolumeKnob
         private const int CLSCTX_ALL = 23;
         private static readonly Guid IID_IAudioSessionManager2 = new Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
 
+        // Single shared COM enumerator owner so CoreAudio and AudioReactiveMeter never clash RCWs!
+        private static readonly object _enumLock = new object();
+        private static IMMDeviceEnumerator _sharedEnumerator;
+
+        private static IMMDeviceEnumerator GetSharedEnumerator()
+        {
+            lock (_enumLock)
+            {
+                if (_sharedEnumerator == null)
+                {
+                    _sharedEnumerator = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
+                }
+                return _sharedEnumerator;
+            }
+        }
+
+        internal static bool TryActivateDefaultLoopback(Guid iidAudioClient, out object audioClient)
+        {
+            audioClient = null;
+            IMMDevice device = null;
+            try
+            {
+                IMMDeviceEnumerator enumerator = GetSharedEnumerator();
+                if (enumerator == null) return false;
+                const int eMultimedia = 1;
+                if (enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia, out device) != 0 || device == null)
+                {
+                    return false;
+                }
+                object obj;
+                if (device.Activate(ref iidAudioClient, CLSCTX_ALL, IntPtr.Zero, out obj) == 0 && obj != null)
+                {
+                    audioClient = obj;
+                    return true;
+                }
+                return false;
+            }
+            catch
+            {
+                lock (_enumLock) { _sharedEnumerator = null; }
+                return false;
+            }
+            finally
+            {
+                if (device != null)
+                {
+                    try { Marshal.ReleaseComObject(device); } catch { }
+                }
+            }
+        }
+
         // Short-lived cached Spotify audio session interfaces (avoids full COM + Process enumeration per tick!)
         private static readonly object _cacheLock = new object();
         private static List<ISimpleAudioVolume> _cachedVolumes;
@@ -340,14 +391,14 @@ namespace SpotifyVolumeKnob
 
         private static List<ISimpleAudioVolume> DiscoverSpotifyVolumes()
         {
-            IMMDeviceEnumerator enumerator = null;
             IMMDeviceCollection devices = null;
             List<object> comObjectsToRelease = new List<object>();
             List<ISimpleAudioVolume> spotifyVolumes = new List<ISimpleAudioVolume>();
 
             try
             {
-                enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
+                IMMDeviceEnumerator enumerator = GetSharedEnumerator();
+                if (enumerator == null) return spotifyVolumes;
                 int hr = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, out devices);
                 if (hr != 0 || devices == null)
                 {
@@ -430,10 +481,6 @@ namespace SpotifyVolumeKnob
                 if (devices != null)
                 {
                     try { Marshal.ReleaseComObject(devices); } catch { }
-                }
-                if (enumerator != null)
-                {
-                    try { Marshal.ReleaseComObject(enumerator); } catch { }
                 }
             }
 

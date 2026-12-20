@@ -53,7 +53,7 @@ namespace SpotifyVolumeKnob
         {
             Add("app.title", "Spotify Volume Knob", "Spotify Volume Knob");
             Add("app.short", "Volume Knob", "Volume Knob");
-            Add("tag.version", "v2.10", "v2.10");
+            Add("tag.version", "v2.11", "v2.11");
             Add("tag.portable", "Portable", "Portable");
             Add("tab.general", "General", "Allgemein");
             Add("tab.appearance", "Appearance", "Aussehen");
@@ -91,6 +91,9 @@ namespace SpotifyVolumeKnob
             Add("sec.overlay", "OVERLAY", "OVERLAY");
             Add("opt.osd", "Show volume overlay", "Lautstärke-Overlay anzeigen");
             Add("opt.osd.sub", "Liquid glass pill whenever something changes", "Liquid-Glass-Pille bei jeder Änderung");
+            Add("opt.alwaysshow", "Keep overlay visible", "Overlay immer anzeigen");
+            Add("opt.alwaysshow.sub", "Stay on screen instead of auto-hiding", "Bleibt sichtbar statt automatisch auszublenden");
+            Add("autohide.disabled", "Always on", "Immer an");
             Add("opt.track", "Show current track", "Aktuellen Titel anzeigen");
             Add("opt.track.sub", "Animated song title, artist & equalizer bars", "Animierter Songtitel, Künstler & Equalizer");
             Add("opt.trackpop", "Popup on track change", "Bei Titelwechsel einblenden");
@@ -109,6 +112,7 @@ namespace SpotifyVolumeKnob
             Add("color.fixed", "Fixed color", "Feste Farbe");
             Add("sec.size", "SIZE", "GRÖSSE");
             Add("sec.autohide", "AUTO-HIDE AFTER", "AUSBLENDEN NACH");
+            Add("sec.sensitivity", "AUDIO SENSITIVITY", "AUDIO-EMPFINDLICHKEIT");
             Add("sec.position", "POSITION", "POSITION");
             Add("btn.reposition", "Drag to reposition", "Per Drag verschieben");
             Add("btn.preview", "Preview", "Vorschau");

@@ -89,6 +89,7 @@ $sources = @(
     (Join-Path $root "src\Bindings.cs"),
     (Join-Path $root "src\Lang.cs"),
     (Join-Path $root "src\CoreAudio.cs"),
+    (Join-Path $root "src\AudioMeter.cs"),
     (Join-Path $root "src\MediaController.cs"),
     (Join-Path $root "src\TrackMonitor.cs"),
     (Join-Path $root "src\AlbumArtProvider.cs"),
