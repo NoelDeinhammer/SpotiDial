@@ -290,6 +290,24 @@ namespace SpotifyVolumeKnob
             Version curVer = AppUpdater.CurrentVersion;
             List<ChangelogEntry> list = new List<ChangelogEntry>();
 
+            Add(list, "v3.1.0", "2026-12-20",
+                de ? "Hintergrund-Stile, Live-Blur & Shutter-Schalter" : "Background Modes, Live Blur & Shutter Switches",
+                de ? new string[]
+                {
+                    "Hintergrund-Stile: Glas, Getönt (Akzentfarbe) & Transparent (ohne Unschärfe)",
+                    "Regler für Hintergrund-Deckkraft (0–100%) im Stil-Tab",
+                    "Automatischer Live-Blur-Refresh im Hintergrund & live während des Ziehens",
+                    "Neue Dual-Blade Shutter-Schalter mit Feder-Animation & Hover-Vorschau",
+                    "Position im Overlay-Tab, Optik & Zeit im Stil-Tab & mehrzeilige Tooltips"
+                } : new string[]
+                {
+                    "Background modes: Glass, Tinted (accent color) & Transparent (no blur)",
+                    "Background opacity slider (0–100%) in Style settings",
+                    "Automatic real-time backdrop refresh when stationary and while dragging",
+                    "Redesigned Dual-Blade mechanical shutter toggles with spring & hover peek",
+                    "Swapped Position to Overlay tab, Appearance & Timing to Style, plus wrapped tooltips"
+                }, curVer);
+
             Add(list, "v3.0.0", "2026-12-20",
                 de ? "Redesign, 4 Schriften, Changelog-Tabs & Vinyl-Swap" : "Redesign, 4 Fonts, Changelog Tabs & Vinyl Swap",
                 de ? new string[]

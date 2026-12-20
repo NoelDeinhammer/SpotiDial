@@ -49,6 +49,15 @@ namespace SpotifyVolumeKnob
         private int _coverLabelCachePx;
         private IntPtr _dragClipRgn = IntPtr.Zero;
         private double _lastTickMs;
+        private readonly System.Windows.Forms.Timer _backdropTimer;
+        private bool _backdropRefreshBusy;
+        private bool _refreshExcluded;
+        private int _backdropReqGen;
+        private double _lastBackdropRefreshMs;
+        private double _backdropBurstUntilMs;
+        private IntPtr _lastFgHwnd;
+        private Native.RECT _lastFgRect;
+        private Rectangle _lastCapturedRect;
 
         private readonly float _dpi;
         private float _userScale = 1f;
@@ -126,6 +135,9 @@ namespace SpotifyVolumeKnob
         private float _waveEchoAmp = 0.04f;
         private float _waveRipple;
         private int _audioSensitivityPct = 150;
+        private OverlayBackgroundMode _bgMode = OverlayBackgroundMode.Glass;
+        private int _overlayOpacityPct = 75;
+        private bool IsTransparentBg { get { return _bgMode == OverlayBackgroundMode.Transparent; } }
 
         // Album cover & extracted dominant color state
         private Bitmap _cover;
@@ -246,6 +258,9 @@ namespace SpotifyVolumeKnob
             _backdrop = sharedBackdrop;
             _surface = new LayeredSurface();
             _pacer = new FramePacer(this, Native.GetPrimaryRefreshRateHz(), OnTick);
+            _backdropTimer = new System.Windows.Forms.Timer();
+            _backdropTimer.Interval = 30;
+            _backdropTimer.Tick += OnBackdropTimerTick;
 
             RebuildFonts();
 
@@ -436,7 +451,19 @@ namespace SpotifyVolumeKnob
 
         public void ApplyAppearance(Color accent, int scalePercent, int autoHideMs, bool showTrackInfo, OverlayIconMode iconMode, bool useCoverColor, OverlayRevealMode controlsMode, OverlayRevealMode progressMode, bool alwaysShowOverlay, int audioSensitivityPercent, bool showExtraControls)
         {
+            ApplyAppearance(accent, scalePercent, autoHideMs, showTrackInfo, iconMode, useCoverColor, controlsMode, progressMode, alwaysShowOverlay, audioSensitivityPercent, showExtraControls, _overlayOpacityPct);
+        }
+
+        public void ApplyAppearance(Color accent, int scalePercent, int autoHideMs, bool showTrackInfo, OverlayIconMode iconMode, bool useCoverColor, OverlayRevealMode controlsMode, OverlayRevealMode progressMode, bool alwaysShowOverlay, int audioSensitivityPercent, bool showExtraControls, int overlayOpacityPercent)
+        {
+            ApplyAppearance(accent, scalePercent, autoHideMs, showTrackInfo, iconMode, useCoverColor, controlsMode, progressMode, alwaysShowOverlay, audioSensitivityPercent, showExtraControls, overlayOpacityPercent, _bgMode);
+        }
+
+        public void ApplyAppearance(Color accent, int scalePercent, int autoHideMs, bool showTrackInfo, OverlayIconMode iconMode, bool useCoverColor, OverlayRevealMode controlsMode, OverlayRevealMode progressMode, bool alwaysShowOverlay, int audioSensitivityPercent, bool showExtraControls, int overlayOpacityPercent, OverlayBackgroundMode backgroundMode)
+        {
             bool layoutChanged = (iconMode != _iconMode || controlsMode != _ctrlMode || progressMode != _progMode);
+            bool bgChanged = (backgroundMode != _bgMode);
+            bool opacityRevealed = (_overlayOpacityPct >= 100 && overlayOpacityPercent < 100);
             bool prevAlways = _alwaysShowOverlay;
 
             _accent = accent;
@@ -446,6 +473,8 @@ namespace SpotifyVolumeKnob
             _alwaysShowOverlay = alwaysShowOverlay;
             _audioSensitivityPct = Math.Max(50, Math.Min(300, audioSensitivityPercent));
             _audioMeter.Sensitivity = _audioSensitivityPct / 100f;
+            _bgMode = backgroundMode;
+            _overlayOpacityPct = Math.Max(0, Math.Min(100, overlayOpacityPercent));
             _showTrackInfo = showTrackInfo;
             _iconMode = iconMode;
             _useCoverColor = useCoverColor;
@@ -472,7 +501,20 @@ namespace SpotifyVolumeKnob
             EnsureValidPosition();
             if (_state != AnimState.Hidden)
             {
-                if (layoutChanged) _backdrop.CaptureSingleExcluding(Handle, CurrentCardScreenRect());
+                if ((layoutChanged || bgChanged || opacityRevealed) && !IsTransparentBg && _overlayOpacityPct < 100)
+                {
+                    CancelPendingBackdropRefresh();
+                    Rectangle capRect = RestingCardScreenRect();
+                    _backdrop.CaptureSingleExcluding(Handle, capRect);
+                    _lastCapturedRect = capRect;
+                    _lastBackdropRefreshMs = _clock.Elapsed.TotalMilliseconds;
+                    _backdropBurstUntilMs = _lastBackdropRefreshMs + 600.0;
+                }
+                else if (IsTransparentBg || _overlayOpacityPct >= 100)
+                {
+                    CancelPendingBackdropRefresh();
+                }
+                UpdateBackdropTimerState();
                 if (_progMode != OverlayRevealMode.Off) RequestTimelinePoll(true);
                 if (_showExtraControls && _ctrlMode != OverlayRevealMode.Off) RequestExtrasPoll(true);
                 WakeLoop();
@@ -501,6 +543,8 @@ namespace SpotifyVolumeKnob
             _opacity = 0f;
             _isPreviewTrack = false;
             _audioMeter.SetActive(false);
+            CancelPendingBackdropRefresh();
+            _backdropTimer.Stop();
             _pacer.Stop();
             Hide();
             ReleaseIdleResources();
@@ -587,11 +631,16 @@ namespace SpotifyVolumeKnob
             _cardX = p.X;
             _cardY = p.Y;
             _hasCustomPos = true;
+            bool wasVisible = (_state != AnimState.Hidden);
             if (preview) ShowPreview();
-            else if (_state != AnimState.Hidden)
+            else if (wasVisible)
             {
                 WakeLoop();
                 RenderLayered();
+            }
+            if (wasVisible && NeedsLiveBackdrop)
+            {
+                RequestAsyncBackdropRefresh(RestingCardScreenRect());
             }
             return p;
         }
@@ -600,7 +649,12 @@ namespace SpotifyVolumeKnob
         {
             _hasCustomPos = false;
             EnsureValidPosition();
+            bool wasVisible = (_state != AnimState.Hidden);
             if (preview) ShowPreview();
+            if (wasVisible && NeedsLiveBackdrop)
+            {
+                RequestAsyncBackdropRefresh(RestingCardScreenRect());
+            }
         }
 
         private void EnsureValidPosition()
@@ -642,6 +696,15 @@ namespace SpotifyVolumeKnob
             float yOff = LogicalMaxH - _currentH; // keep bottom edge grounded when expanding on hover
             float xOff = (LogicalBoxW - _currentW) * 0.5f;
             return new RectangleF(Margin + xOff, Margin + yOff, _currentW, _currentH);
+        }
+
+        private Rectangle RestingCardScreenRect()
+        {
+            int w = (int)Math.Round(_currentW * _scale);
+            int h = (int)Math.Round(_currentH * _scale);
+            int xShift = (int)Math.Round((LogicalBoxW - _currentW) * 0.5f * _scale);
+            int yShift = (int)Math.Round((LogicalMaxH - _currentH) * _scale);
+            return new Rectangle(_cardX + xShift, _cardY + yShift, w, h);
         }
 
         private Rectangle CurrentCardScreenRect()
@@ -885,15 +948,26 @@ namespace SpotifyVolumeKnob
                 _state = AnimState.Showing;
                 _stateStartMs = now;
 
-                // Capture clean blurred backdrop ONCE before showing (zero mid-animation stutter!)
-                _backdrop.CaptureSingle(CurrentCardScreenRect());
+                // Capture clean blurred backdrop ONCE before showing (skip in pure Transparent mode!)
+                if (!IsTransparentBg && _overlayOpacityPct < 100)
+                {
+                    Rectangle capRect = RestingCardScreenRect();
+                    _backdrop.CaptureSingle(capRect);
+                    _lastCapturedRect = capRect;
+                    _lastBackdropRefreshMs = now;
+                    _backdropBurstUntilMs = now + 800.0;
+                    _lastFgHwnd = Native.GetForegroundWindow();
+                    if (_lastFgHwnd != IntPtr.Zero) Native.GetWindowRect(_lastFgHwnd, out _lastFgRect);
+                }
 
                 if (!Visible) Show();
+                UpdateBackdropTimerState();
             }
             else if (_state == AnimState.Hiding)
             {
                 _state = AnimState.Showing;
                 _stateStartMs = now - _opacity * 190.0;
+                UpdateBackdropTimerState();
             }
 
             if (!_pacer.IsRunning)
@@ -908,6 +982,226 @@ namespace SpotifyVolumeKnob
                 // Advance animation even under a flood of rapid volume ticks (prevents freeze!)
                 OnTick();
             }
+        }
+
+        #endregion
+
+        #region Live Adaptive Backdrop Refresh (Glass & Tinted modes)
+
+        private bool NeedsLiveBackdrop
+        {
+            get { return _state == AnimState.Visible && !IsTransparentBg && _overlayOpacityPct < 100 && !_dragging; }
+        }
+
+        private void UpdateBackdropTimerState()
+        {
+            bool want = (_state == AnimState.Visible || _state == AnimState.Showing) && !IsTransparentBg && _overlayOpacityPct < 100;
+            if (want)
+            {
+                if (!_backdropTimer.Enabled) _backdropTimer.Start();
+            }
+            else
+            {
+                if (_backdropTimer.Enabled) _backdropTimer.Stop();
+            }
+        }
+
+        private void CancelPendingBackdropRefresh()
+        {
+            _backdropReqGen++;
+            if (_refreshExcluded)
+            {
+                if (!IsDisposed && IsHandleCreated) Native.TrySetCaptureExcluded(Handle, false);
+                _refreshExcluded = false;
+            }
+        }
+
+        private void OnBackdropTimerTick(object sender, EventArgs e)
+        {
+            if (IsDisposed || !IsHandleCreated) { _backdropTimer.Stop(); return; }
+            if (_state == AnimState.Hidden || IsTransparentBg || _overlayOpacityPct >= 100)
+            {
+                _backdropTimer.Stop();
+                return;
+            }
+            if (_backdropRefreshBusy) return;
+
+            double now = _clock.Elapsed.TotalMilliseconds;
+
+            // Live ~20 Hz local screen patching during 240 Hz dragging so videos, animated wallpapers,
+            // and changing windows behind the dragged overlay update live instead of showing a frozen drag-start frame!
+            if (_dragging)
+            {
+                if (now - _lastBackdropRefreshMs >= 48.0)
+                {
+                    RequestAsyncDragAtlasPatch();
+                }
+                return;
+            }
+
+            if (_state != AnimState.Visible) return;
+            // Wait until smooth hover expand/collapse finishes before re-sampling dimensions
+            if (Math.Abs(_currentW - TargetW) > 1.5f || Math.Abs(_currentH - TargetH) > 1.5f) return;
+
+            Rectangle curRect = RestingCardScreenRect();
+            bool forceImmediate =
+                Math.Abs(curRect.X - _lastCapturedRect.X) > 2 ||
+                Math.Abs(curRect.Y - _lastCapturedRect.Y) > 2 ||
+                Math.Abs(curRect.Width - _lastCapturedRect.Width) > 2 ||
+                Math.Abs(curRect.Height - _lastCapturedRect.Height) > 2;
+            if (forceImmediate)
+            {
+                _backdropBurstUntilMs = Math.Max(_backdropBurstUntilMs, now + 600.0);
+            }
+
+            IntPtr fg = Native.GetForegroundWindow();
+            Native.RECT fgRect = new Native.RECT();
+            if (fg != IntPtr.Zero) Native.GetWindowRect(fg, out fgRect);
+            if (fg != _lastFgHwnd ||
+                fgRect.Left != _lastFgRect.Left || fgRect.Top != _lastFgRect.Top ||
+                fgRect.Right != _lastFgRect.Right || fgRect.Bottom != _lastFgRect.Bottom)
+            {
+                _lastFgHwnd = fg;
+                _lastFgRect = fgRect;
+                forceImmediate = true;
+                // Keep high-rate 18 Hz live updates for 1.2s while newly opened/moved apps finish animating & painting
+                _backdropBurstUntilMs = Math.Max(_backdropBurstUntilMs, now + 1200.0);
+            }
+
+            double elapsed = now - _lastBackdropRefreshMs;
+            if (!forceImmediate)
+            {
+                uint lastInputTick;
+                bool userActive = Native.TryGetLastInputTick(out lastInputTick) &&
+                    (unchecked((uint)Environment.TickCount - lastInputTick) < 2500u);
+                double intervalMs = (now < _backdropBurstUntilMs) ? 55.0
+                                  : (userActive ? 100.0 : 220.0);
+                if (elapsed < intervalMs) return;
+            }
+
+            RequestAsyncBackdropRefresh(curRect);
+        }
+
+        private void RequestAsyncDragAtlasPatch()
+        {
+            if (_backdropRefreshBusy || IsDisposed || !IsHandleCreated || !_dragging || IsTransparentBg || _overlayOpacityPct >= 100) return;
+
+            Rectangle capRect;
+            int patchAx, patchAy, patchW, patchH, trimL, trimT, trimR, trimB;
+            if (!_backdrop.ComputeAtlasPatchRegion(CurrentCardScreenRect(), out capRect,
+                out patchAx, out patchAy, out patchW, out patchH,
+                out trimL, out trimT, out trimR, out trimB))
+            {
+                return;
+            }
+
+            _backdropRefreshBusy = true;
+            _lastBackdropRefreshMs = _clock.Elapsed.TotalMilliseconds;
+            int gen = _backdropReqGen;
+            float sat = _backdrop.Saturation;
+
+            bool excluded = Native.TrySetCaptureExcluded(Handle, true);
+            _refreshExcluded = excluded;
+
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                byte[] patchBytes = null;
+                try
+                {
+                    patchBytes = BackdropCapture.CaptureAtlasPatchBytes(capRect, patchW, patchH, sat);
+                }
+                catch { patchBytes = null; }
+
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            _backdropRefreshBusy = false;
+                            if (_refreshExcluded)
+                            {
+                                Native.TrySetCaptureExcluded(Handle, false);
+                                _refreshExcluded = false;
+                            }
+
+                            if (gen != _backdropReqGen || IsDisposed || !_dragging || IsTransparentBg || patchBytes == null)
+                            {
+                                return;
+                            }
+
+                            if (_backdrop.ApplyAtlasPatchBytes(patchBytes, patchAx, patchAy, patchW, patchH, trimL, trimT, trimR, trimB))
+                            {
+                                RenderDragFast();
+                            }
+                        }));
+                    }
+                }
+                catch { }
+            });
+        }
+
+        private void RequestAsyncBackdropRefresh(Rectangle rect)
+        {
+            if (_backdropRefreshBusy || IsDisposed || !IsHandleCreated || !NeedsLiveBackdrop) return;
+            if (rect.Width < 8 || rect.Height < 8) return;
+
+            _backdropRefreshBusy = true;
+            _lastBackdropRefreshMs = _clock.Elapsed.TotalMilliseconds;
+            _lastCapturedRect = rect;
+            int gen = _backdropReqGen;
+            float sat = _backdrop.Saturation;
+
+            bool excluded = Native.TrySetCaptureExcluded(Handle, true);
+            _refreshExcluded = excluded;
+
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                byte[] px = null;
+                Bitmap thumb = null;
+                try
+                {
+                    thumb = BackdropCapture.CaptureBlurredThumbnail(rect, sat, out px);
+                }
+                catch
+                {
+                    if (thumb != null) { thumb.Dispose(); thumb = null; }
+                }
+
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            _backdropRefreshBusy = false;
+                            if (_refreshExcluded)
+                            {
+                                Native.TrySetCaptureExcluded(Handle, false);
+                                _refreshExcluded = false;
+                            }
+
+                            if (gen != _backdropReqGen || IsDisposed || !NeedsLiveBackdrop || thumb == null)
+                            {
+                                if (thumb != null) thumb.Dispose();
+                                return;
+                            }
+
+                            bool changed = _backdrop.CommitCapturedSingle(thumb, px, rect);
+                            if (changed)
+                            {
+                                _backdropBurstUntilMs = Math.Max(_backdropBurstUntilMs, _clock.Elapsed.TotalMilliseconds + 900.0);
+                                WakeLoop();
+                                RenderLayered();
+                            }
+                        }));
+                        return;
+                    }
+                }
+                catch { }
+
+                if (thumb != null) thumb.Dispose();
+            });
         }
 
         #endregion
@@ -945,6 +1239,7 @@ namespace SpotifyVolumeKnob
             _accentShown = Gfx.ApproachColor(_accentShown, EffectiveAccent, 1f - (float)Math.Exp(-dt * 11f));
             _currentW = Gfx.Approach(_currentW, TargetW, dt, 16f);
             _currentH = Gfx.Approach(_currentH, TargetH, dt, 16f);
+            if (_backdrop.IsFading) _backdrop.StepFade(dt);
 
             if (_progMode != OverlayRevealMode.Off && !_isPreviewTrack && _track.HasTrack && now - _lastTimelinePollMs >= 1500.0)
             {
@@ -1101,6 +1396,8 @@ namespace SpotifyVolumeKnob
                         _opacity = 0f;
                         _isPreviewTrack = false;
                         _audioMeter.SetActive(false);
+                        CancelPendingBackdropRefresh();
+                        _backdropTimer.Stop();
                         _pacer.Stop();
                         Hide();
                         ReleaseIdleResources();
@@ -1114,7 +1411,7 @@ namespace SpotifyVolumeKnob
             RenderLayered();
 
             bool transitioning =
-                _state != AnimState.Visible || _moveMode || _hovered || microActive ||
+                _state != AnimState.Visible || _moveMode || _hovered || microActive || _backdrop.IsFading ||
                 _trackTransT < 1f || _coverTransT < 1f || _iconT < 1f || _vinylSwapT < 1f ||
                 Math.Abs(_displayVolume - _targetVolume) > 0.002f ||
                 Math.Abs(_muteBlend - (_muted ? 1f : 0f)) > 0.004f ||
@@ -1477,10 +1774,21 @@ namespace SpotifyVolumeKnob
                 _lastDragMouse = _dragStartMouse;
                 _dragStartCard = new Point(_cardX, _cardY);
                 Capture = true;
-                _backdrop.CaptureAtlasExcluding(Handle);
-                BuildDragClipPath();
-                _dragCache.Capture(CanvasPixelW, CanvasPixelH, DrawMattePass);
-                RenderDragFast();
+                CancelPendingBackdropRefresh();
+                if (IsTransparentBg)
+                {
+                    _backdropTimer.Stop();
+                    RenderLayered();
+                }
+                else
+                {
+                    _backdrop.CaptureAtlasExcluding(Handle);
+                    BuildDragClipPath();
+                    _dragCache.Capture(CanvasPixelW, CanvasPixelH, DrawMattePass);
+                    RenderDragFast();
+                    _lastBackdropRefreshMs = _clock.Elapsed.TotalMilliseconds;
+                    UpdateBackdropTimerState();
+                }
                 WakeLoop();
             }
         }
@@ -1562,7 +1870,15 @@ namespace SpotifyVolumeKnob
 
         private void RenderDragFast()
         {
-            if (!IsHandleCreated || !_dragCache.IsReady)
+            if (!IsHandleCreated) return;
+            if (IsTransparentBg)
+            {
+                int tm = (int)Math.Round(Margin * _scale);
+                byte tAlpha = (byte)Gfx.Clamp((int)Math.Round(_opacity * 255f), 0, 255);
+                _surface.Present(Handle, new Point(_cardX - tm, _cardY - tm + (int)Math.Round(_slide * _scale)), tAlpha);
+                return;
+            }
+            if (!_dragCache.IsReady)
             {
                 RenderLayered();
                 return;
@@ -1683,6 +1999,7 @@ namespace SpotifyVolumeKnob
             _dragging = false;
             _dragMode = OverlayDragMode.None;
             Capture = false;
+            CancelPendingBackdropRefresh();
             _dragCache.Release();
             if (_dragClipRgn != IntPtr.Zero) { Native.DeleteObject(_dragClipRgn); _dragClipRgn = IntPtr.Zero; }
             Point cur = Control.MousePosition;
@@ -1694,11 +2011,19 @@ namespace SpotifyVolumeKnob
             _hasCustomPos = true;
             _lastActivityMs = _clock.Elapsed.TotalMilliseconds;
 
-            if (!_backdrop.BakeSingleFromAtlas(CurrentCardScreenRect()))
+            if (!IsTransparentBg)
             {
-                _backdrop.CaptureSingleExcluding(Handle, CurrentCardScreenRect());
+                Rectangle finalRect = RestingCardScreenRect();
+                if (!_backdrop.BakeSingleFromAtlas(finalRect))
+                {
+                    _backdrop.CaptureSingleExcluding(Handle, finalRect);
+                }
+                _backdrop.ReleaseAtlas();
+                _lastCapturedRect = finalRect;
+                _lastBackdropRefreshMs = _clock.Elapsed.TotalMilliseconds;
+                _backdropBurstUntilMs = _lastBackdropRefreshMs + 500.0;
             }
-            _backdrop.ReleaseAtlas();
+            UpdateBackdropTimerState();
             MemoryOptimizer.TrimIdle(false);
 
             Action<int, int> handler = PositionCommitted;
@@ -1716,6 +2041,7 @@ namespace SpotifyVolumeKnob
 
             Bitmap bmp = _surface.BeginDraw(CanvasPixelW, CanvasPixelH);
             _surface.BindForGdiText();
+            Gfx.TransparentSurfaceText = IsTransparentBg;
             try
             {
                 using (Graphics g = Graphics.FromImage(bmp))
@@ -1778,6 +2104,7 @@ namespace SpotifyVolumeKnob
             }
             finally
             {
+                Gfx.TransparentSurfaceText = false;
                 _surface.UnbindForGdiText();
             }
 
@@ -1827,17 +2154,71 @@ namespace SpotifyVolumeKnob
             g.Restore(st);
         }
 
+        internal static Color ComputeAccentGlassTint(Color accent, int opacityPercent)
+        {
+            Color srcAcc = Gfx.Luma(accent) > 0.76f ? Gfx.Darken(accent, 0.24f) : accent;
+            float p = Gfx.Clamp01(opacityPercent / 100f);
+            // Subtle accent infusion: slightly stronger hue at low opacity so a faint tint remains,
+            // settling into sleek dark smoked glass with a refined ~18% accent tint at default 75%.
+            float mix = 0.28f - 0.12f * p;
+            Color rgb = Gfx.Lerp(Color.FromArgb(255, 20, 22, 26), srcAcc, mix);
+            int tintAlpha = Gfx.Clamp((int)Math.Round(26f + p * 229f), 0, 255);
+            return Color.FromArgb(tintAlpha, rgb.R, rgb.G, rgb.B);
+        }
+
         private void DrawGlassCard(Graphics g, RectangleF card, RectangleF bounds, float radius)
         {
+            if (IsTransparentBg)
+            {
+                // Keep alpha = 1 inside the card path (visually 100% invisible, 1/255)
+                // so Windows UpdateLayeredWindow hit-testing catches hover & drag cleanly!
+                using (GraphicsPath tp = Gfx.RoundRect(card, radius))
+                {
+                    GraphicsState ts = g.Save();
+                    g.SetClip(tp);
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    using (SolidBrush hitBrush = new SolidBrush(Color.FromArgb(1, 0, 0, 0)))
+                    {
+                        g.FillRectangle(hitBrush, card);
+                    }
+                    g.Restore(ts);
+
+                    if (_moveMode)
+                    {
+                        using (SolidBrush mb = new SolidBrush(Color.FromArgb(34, 16, 18, 22)))
+                        using (Pen mp = new Pen(Color.FromArgb(128, 255, 255, 255), 1.1f))
+                        {
+                            mp.DashStyle = DashStyle.Dash;
+                            g.FillPath(mb, tp);
+                            g.DrawPath(mp, tp);
+                        }
+                    }
+                }
+                return;
+            }
+
             Rectangle screenRect = LogicalToScreenRect(card, bounds);
             DrawCachedCardShadow(g, card, radius);
-            LiquidGlass.DrawGlassBase(g, card, radius, _backdrop, screenRect, _dragging, Color.FromArgb(196, 20, 22, 26), _accentShown, 0, false);
-            LiquidGlass.DrawGlassRim(g, card, radius, -90f, 1f);
+            if (_bgMode == OverlayBackgroundMode.Tinted)
+            {
+                Color tintCol = ComputeAccentGlassTint(_accentShown, _overlayOpacityPct);
+                LiquidGlass.DrawGlassBase(g, card, radius, _backdrop, screenRect, _dragging, tintCol, _accentShown, 0, false);
+                LiquidGlass.DrawGlassRimTinted(g, card, radius, _accentShown, 1f);
+            }
+            else
+            {
+                int tintAlpha = Gfx.Clamp((int)Math.Round(_overlayOpacityPct * 2.55f), 0, 255);
+                LiquidGlass.DrawGlassBase(g, card, radius, _backdrop, screenRect, _dragging, Color.FromArgb(tintAlpha, 20, 22, 26), _accentShown, 0, false);
+                LiquidGlass.DrawGlassRim(g, card, radius, -90f, 1f);
+            }
 
             if (_hoverGlow > 0.02f)
             {
+                Color hCol = (_bgMode == OverlayBackgroundMode.Tinted)
+                    ? Gfx.Lerp(Color.White, _accentShown, 0.40f)
+                    : Color.White;
                 using (GraphicsPath p = Gfx.RoundRect(card, radius))
-                using (Pen pen = new Pen(Color.FromArgb((int)(52 * _hoverGlow), 255, 255, 255), 1.15f))
+                using (Pen pen = new Pen(Color.FromArgb((int)(52 * _hoverGlow), hCol.R, hCol.G, hCol.B), 1.15f))
                 {
                     g.DrawPath(pen, p);
                 }
@@ -2000,27 +2381,49 @@ namespace SpotifyVolumeKnob
                 bool lit = frac <= vol + 0.015f && vol > 0.005f;
                 float rOuter = dialRad - 10f + (lit ? (_dialSp * 1.1f) : 0f);
                 float rInner = rOuter - (major ? 6f : 3.8f) - (lit ? (_dialSp * 0.7f) : 0f);
-                Color tc = lit ? accent : Color.FromArgb(major ? 68 : 34, 255, 255, 255);
+                Color tc = lit ? accent
+                         : (IsTransparentBg ? Color.FromArgb(major ? 165 : 108, 255, 255, 255) : Color.FromArgb(major ? 68 : 34, 255, 255, 255));
+                float x1 = cx + (float)Math.Cos(rad) * rInner;
+                float y1 = cy + (float)Math.Sin(rad) * rInner;
+                float x2 = cx + (float)Math.Cos(rad) * rOuter;
+                float y2 = cy + (float)Math.Sin(rad) * rOuter;
+                if (IsTransparentBg && !lit)
+                {
+                    using (Pen sh = new Pen(Color.FromArgb(major ? 125 : 85, 0, 0, 0), major ? 2.4f : 1.9f))
+                    {
+                        sh.StartCap = LineCap.Round; sh.EndCap = LineCap.Round;
+                        g.DrawLine(sh, x1, y1, x2, y2);
+                    }
+                }
                 using (Pen tp = new Pen(tc, major ? 1.6f : 1.15f))
                 {
                     tp.StartCap = LineCap.Round; tp.EndCap = LineCap.Round;
-                    g.DrawLine(tp,
-                        cx + (float)Math.Cos(rad) * rInner, cy + (float)Math.Sin(rad) * rInner,
-                        cx + (float)Math.Cos(rad) * rOuter, cy + (float)Math.Sin(rad) * rOuter);
+                    g.DrawLine(tp, x1, y1, x2, y2);
                 }
             }
 
-            RectangleF innerWell = Gfx.Inset(dial, 24f);
-            using (SolidBrush wellBg = new SolidBrush(Color.FromArgb(56, 0, 0, 0)))
-            using (Pen wellRim = new Pen(Color.FromArgb(20, 255, 255, 255), 1f))
+            if (!IsTransparentBg)
             {
-                g.FillEllipse(wellBg, innerWell);
-                g.DrawEllipse(wellRim, innerWell);
+                RectangleF innerWell = Gfx.Inset(dial, 24f);
+                using (SolidBrush wellBg = new SolidBrush(Color.FromArgb(56, 0, 0, 0)))
+                using (Pen wellRim = new Pen(Color.FromArgb(20, 255, 255, 255), 1f))
+                {
+                    g.FillEllipse(wellBg, innerWell);
+                    g.DrawEllipse(wellRim, innerWell);
+                }
             }
 
             RectangleF arcRect = Gfx.Inset(dial, 22f);
             float arcW = 4.2f + _dialSp * 1.5f;
-            using (Pen bgArc = new Pen(Color.FromArgb((int)(38 + 18 * _dialHov), 255, 255, 255), 4.0f + _dialSp * 1.2f))
+            if (IsTransparentBg)
+            {
+                using (Pen bgSh = new Pen(Color.FromArgb((int)(120 + 25 * _dialHov), 12, 14, 18), 5.0f + _dialSp * 1.2f))
+                {
+                    bgSh.StartCap = LineCap.Round; bgSh.EndCap = LineCap.Round;
+                    g.DrawArc(bgSh, arcRect, 135f, 270f);
+                }
+            }
+            using (Pen bgArc = new Pen(Color.FromArgb((int)((IsTransparentBg ? 90 : 38) + 22 * _dialHov), 255, 255, 255), 4.0f + _dialSp * 1.2f))
             {
                 bgArc.StartCap = LineCap.Round; bgArc.EndCap = LineCap.Round;
                 g.DrawArc(bgArc, arcRect, 135f, 270f);
@@ -2247,15 +2650,18 @@ namespace SpotifyVolumeKnob
                 _coverLabelCachePx = labelPx;
             }
 
-            // Permanent recessed turntable platter mat underneath (visible as old disc leaves!)
-            using (SolidBrush well = new SolidBrush(Color.FromArgb(62, 0, 0, 0)))
-                g.FillEllipse(well, Gfx.Inset(discR, -5f));
-            using (Pen matRing = new Pen(Color.FromArgb(24, 255, 255, 255), 1f))
-                g.DrawEllipse(matRing, Gfx.Inset(discR, 14f));
-            using (SolidBrush matHub = new SolidBrush(Color.FromArgb(140, 14, 15, 18)))
-                g.FillEllipse(matHub, dcx - 18f, dcy - 18f, 36f, 36f);
-            using (SolidBrush pinBase = new SolidBrush(Color.FromArgb(255, 205, 210, 220)))
-                g.FillEllipse(pinBase, dcx - 2.6f, dcy - 2.6f, 5.2f, 5.2f);
+            // Permanent recessed turntable platter mat underneath (skip in pure Transparent mode so only the disc floats!)
+            if (!IsTransparentBg)
+            {
+                using (SolidBrush well = new SolidBrush(Color.FromArgb(62, 0, 0, 0)))
+                    g.FillEllipse(well, Gfx.Inset(discR, -5f));
+                using (Pen matRing = new Pen(Color.FromArgb(24, 255, 255, 255), 1f))
+                    g.DrawEllipse(matRing, Gfx.Inset(discR, 14f));
+                using (SolidBrush matHub = new SolidBrush(Color.FromArgb(140, 14, 15, 18)))
+                    g.FillEllipse(matHub, dcx - 18f, dcy - 18f, 36f, 36f);
+                using (SolidBrush pinBase = new SolidBrush(Color.FromArgb(255, 205, 210, 220)))
+                    g.FillEllipse(pinBase, dcx - 2.6f, dcy - 2.6f, 5.2f, 5.2f);
+            }
 
             // Clipped to rounded glass card so sliding records cleanly enter/exit the card edges
             bool swapping = (_vinylSwapT < 1f);
@@ -2483,7 +2889,14 @@ namespace SpotifyVolumeKnob
 
                 float bx = top.X + padX + i * (barW + gap);
                 float by = specBottom - h;
-                Color bc = lit ? accent : Color.FromArgb((int)(46 + 26 * _volBarHov), 255, 255, 255);
+                Color bc = lit ? accent
+                         : (IsTransparentBg ? Color.FromArgb((int)(118 + 34 * _volBarHov), 130, 138, 152) : Color.FromArgb((int)(46 + 26 * _volBarHov), 255, 255, 255));
+                if (IsTransparentBg && !lit)
+                {
+                    using (GraphicsPath sp = Gfx.RoundRect(new RectangleF(bx + 0.6f, by + 0.9f, barW, h), Math.Min(2.5f, barW * 0.5f)))
+                    using (SolidBrush sh = new SolidBrush(Color.FromArgb(92, 0, 0, 0)))
+                        g.FillPath(sh, sp);
+                }
                 using (GraphicsPath bp = Gfx.RoundRect(new RectangleF(bx, by, barW, h), Math.Min(2.5f, barW * 0.5f)))
                 using (SolidBrush sb = new SolidBrush(bc))
                 {
@@ -2548,11 +2961,21 @@ namespace SpotifyVolumeKnob
             float vol = Gfx.Clamp01(_displayVolume);
             float splitX = top.X + padX + waveW * vol;
 
-            // Unlit right half (calm translucent gray)
+            // Unlit right half (calm translucent gray; subtle dark backing in Transparent mode)
             GraphicsState rightSt = g.Save();
             g.SetClip(new RectangleF(splitX, waveTop - 4f, top.Right - splitX, waveBot - waveTop + 8f));
-            using (Pen dim1 = new Pen(Color.FromArgb(52, 255, 255, 255), 1.8f))
-            using (Pen dim2 = new Pen(Color.FromArgb(28, 255, 255, 255), 1.3f))
+            if (IsTransparentBg)
+            {
+                using (Pen sh1 = new Pen(Color.FromArgb(115, 0, 0, 0), 3.0f))
+                using (Pen sh2 = new Pen(Color.FromArgb(72, 0, 0, 0), 2.3f))
+                {
+                    sh1.StartCap = LineCap.Round; sh1.EndCap = LineCap.Round;
+                    g.DrawCurve(sh2, w2);
+                    g.DrawCurve(sh1, w1);
+                }
+            }
+            using (Pen dim1 = new Pen(Color.FromArgb(IsTransparentBg ? 128 : 52, 255, 255, 255), 1.8f))
+            using (Pen dim2 = new Pen(Color.FromArgb(IsTransparentBg ? 74 : 28, 255, 255, 255), 1.3f))
             {
                 dim1.StartCap = LineCap.Round; dim1.EndCap = LineCap.Round;
                 g.DrawCurve(dim2, w2);
@@ -2670,7 +3093,7 @@ namespace SpotifyVolumeKnob
         private void DrawFooterRows(Graphics g, RectangleF card, float startY, float padX, Color accent)
         {
             float alpha = Math.Max(_progReveal, _ctrlReveal);
-            if (alpha > 0.05f)
+            if (alpha > 0.05f && !IsTransparentBg)
             {
                 using (Pen div = new Pen(Color.FromArgb((int)(16 * alpha), 255, 255, 255), 1f))
                 {
@@ -2730,8 +3153,17 @@ namespace SpotifyVolumeKnob
             float barH = Math.Max(2.5f, 3f + _seekSp * 2.2f);
             RectangleF bar = new RectangleF(barX, y + 7.5f - barH * 0.5f, barW, barH);
             _progBarRect = bar;
+            if (IsTransparentBg)
+            {
+                using (GraphicsPath sp = Gfx.RoundRect(new RectangleF(bar.X, bar.Y + 0.8f, bar.Width, bar.Height), barH * 0.5f))
+                using (SolidBrush sh = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(105f * alpha), 0, 255), 0, 0, 0)))
+                    g.FillPath(sh, sp);
+            }
+            Color progTrackCol = IsTransparentBg
+                ? Color.FromArgb(Gfx.Clamp((int)((108f + 34f * _seekHov) * alpha), 0, 255), 165, 174, 188)
+                : Color.FromArgb(Gfx.Clamp((int)((40f + 26f * _seekHov) * alpha), 0, 255), 255, 255, 255);
             using (GraphicsPath tp = Gfx.RoundRect(bar, barH * 0.5f))
-            using (SolidBrush tb = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)((40f + 26f * _seekHov) * alpha), 0, 255), 255, 255, 255)))
+            using (SolidBrush tb = new SolidBrush(progTrackCol))
             {
                 g.FillPath(tb, tp);
             }
@@ -2855,7 +3287,9 @@ namespace SpotifyVolumeKnob
             }
             else
             {
-                bg = Color.FromArgb(Gfx.Clamp((int)((20f + 36f * hovT) * alpha), 0, 255), 255, 255, 255);
+                bg = IsTransparentBg
+                    ? Color.FromArgb(Gfx.Clamp((int)((108f + 44f * hovT) * alpha), 0, 255), 14, 16, 20)
+                    : Color.FromArgb(Gfx.Clamp((int)((20f + 36f * hovT) * alpha), 0, 255), 255, 255, 255);
             }
 
             Color fg;
@@ -2877,6 +3311,11 @@ namespace SpotifyVolumeKnob
             }
 
             using (SolidBrush br = new SolidBrush(bg)) g.FillEllipse(br, dr);
+            if (IsTransparentBg && !primary && hovT <= 0.02f)
+            {
+                using (Pen tRim = new Pen(Color.FromArgb(Gfx.Clamp((int)(56f * alpha), 0, 255), 255, 255, 255), 0.9f))
+                    g.DrawEllipse(tRim, dr);
+            }
 
             if (ripple > 0.001f && ripple < 1f)
             {
@@ -3087,8 +3526,17 @@ namespace SpotifyVolumeKnob
             float th = Math.Max(3f, track.Height + _volBarSp * 1.8f);
             RectangleF tr = new RectangleF(track.X, track.Y + (track.Height - th) * 0.5f, track.Width, th);
 
+            if (IsTransparentBg)
+            {
+                using (GraphicsPath sp = Gfx.RoundRect(new RectangleF(tr.X, tr.Y + 0.8f, tr.Width, tr.Height), th * 0.5f))
+                using (SolidBrush sh = new SolidBrush(Color.FromArgb(105, 0, 0, 0)))
+                    g.FillPath(sh, sp);
+            }
+            Color trackBg = IsTransparentBg
+                ? Color.FromArgb(Gfx.Clamp((int)(110f + 34f * _volBarHov), 0, 255), 165, 174, 188)
+                : Color.FromArgb(Gfx.Clamp((int)(44f + 24f * _volBarHov), 0, 255), 255, 255, 255);
             using (GraphicsPath tp = Gfx.RoundRect(tr, th * 0.5f))
-            using (SolidBrush tb = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(44f + 24f * _volBarHov), 0, 255), 255, 255, 255)))
+            using (SolidBrush tb = new SolidBrush(trackBg))
             {
                 g.FillPath(tb, tp);
             }
@@ -3274,7 +3722,7 @@ namespace SpotifyVolumeKnob
             g.ResetTransform();
             RectangleF physBox = new RectangleF(box.X * _scale, box.Y * _scale, box.Width * _scale, box.Height * _scale);
             g.SetClip(physBox);
-            g.TextRenderingHint = (color.A >= 220 && !scrolling && Math.Abs(slideOffsetX) < 0.1f)
+            g.TextRenderingHint = (!Gfx.TransparentSurfaceText && color.A >= 220 && !scrolling && Math.Abs(slideOffsetX) < 0.1f)
                 ? TextRenderingHint.ClearTypeGridFit
                 : TextRenderingHint.AntiAliasGridFit;
 
@@ -3284,6 +3732,21 @@ namespace SpotifyVolumeKnob
             {
                 drawX = (float)Math.Round(drawX);
                 drawY = (float)Math.Round(drawY);
+            }
+
+            if (Gfx.TransparentSurfaceText && color.A > 20 && Gfx.Luma(color) > 0.35f)
+            {
+                float sx = Math.Max(1f, 0.9f * _scale);
+                float sy = Math.Max(1f, 1.15f * _scale);
+                using (SolidBrush sh = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(color.A * 0.72f), 0, 210), 0, 0, 0)))
+                {
+                    g.DrawString(text, physFont, sh, drawX + sx, drawY + sy, StringFormat.GenericTypographic);
+                    if (scrolling)
+                    {
+                        float secondX = drawX + (textW + gap) * _scale;
+                        if (secondX < physBox.Right) g.DrawString(text, physFont, sh, secondX + sx, drawY + sy, StringFormat.GenericTypographic);
+                    }
+                }
             }
 
             using (SolidBrush br = new SolidBrush(color))
@@ -3382,6 +3845,8 @@ namespace SpotifyVolumeKnob
         {
             if (disposing)
             {
+                CancelPendingBackdropRefresh();
+                if (_backdropTimer != null) { _backdropTimer.Stop(); _backdropTimer.Dispose(); }
                 _pacer.Dispose();
                 _dragCache.Dispose();
                 for (int i = 0; i < _shadowBuf.Length; i++)

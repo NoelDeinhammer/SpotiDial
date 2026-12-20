@@ -607,6 +607,8 @@ namespace SpotifyVolumeKnob
             return null;
         }
 
+        [ThreadStatic] internal static bool TransparentSurfaceText;
+
         internal static void SetActiveSurface(IntPtr memDc, IntPtr bits, int width, int height)
         {
             _activeDc = memDc;
@@ -962,10 +964,34 @@ namespace SpotifyVolumeKnob
             return new Font(semibold ? "Segoe UI Semibold" : "Segoe UI", ptSize, FontStyle.Regular, GraphicsUnit.Point);
         }
 
+        private static StringFormat CreateTypographicFormat(StringFormat src)
+        {
+            StringFormat fmt = new StringFormat(StringFormat.GenericTypographic);
+            fmt.FormatFlags &= ~(StringFormatFlags.NoClip | StringFormatFlags.LineLimit);
+            fmt.FormatFlags |= StringFormatFlags.NoWrap;
+            if (src != null)
+            {
+                fmt.Alignment = src.Alignment;
+                fmt.LineAlignment = src.LineAlignment;
+                fmt.Trimming = src.Trimming;
+                if ((src.FormatFlags & StringFormatFlags.NoWrap) == 0)
+                    fmt.FormatFlags &= ~StringFormatFlags.NoWrap;
+                if ((src.FormatFlags & StringFormatFlags.NoClip) != 0)
+                    fmt.FormatFlags |= StringFormatFlags.NoClip;
+            }
+            return fmt;
+        }
+
+        private static bool ShouldDrawTransparentShadow(Color color)
+        {
+            return TransparentSurfaceText && color.A > 20 && Luma(color) > 0.35f;
+        }
+
         /// <summary>
         /// Renders pixel-grid-snapped Win32 GDI ClearType text directly onto the active
         /// LayeredSurface DIB (preserving exact pixel alpha and blending semi-transparent
-        /// text cleanly over the real blurred backdrop). Falls back to GDI+ on non-surface bitmaps.
+        /// text cleanly over the real blurred backdrop). Falls back to GDI+ on non-surface
+        /// or per-pixel transparent surfaces.
         /// </summary>
         public static void DrawCrispText(Graphics g, string text, Font physFont, Color color, float lx, float ly, float scale)
         {
@@ -975,7 +1001,7 @@ namespace SpotifyVolumeKnob
             float px = (float)Math.Round(lx * scale);
             float py = (float)Math.Round(ly * scale);
 
-            if (_activeDc != IntPtr.Zero && _activeBits != IntPtr.Zero)
+            if (!TransparentSurfaceText && _activeDc != IntPtr.Zero && _activeBits != IntPtr.Zero)
             {
                 Size sz = MeasureGdiSize(text, physFont);
                 RectangleF pr = new RectangleF(px, py, sz.Width + 4f, Math.Max(sz.Height + 2f, physFont.Size + 4f));
@@ -984,7 +1010,16 @@ namespace SpotifyVolumeKnob
                 return;
             }
 
-            g.TextRenderingHint = (color.A >= 220) ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = (!TransparentSurfaceText && color.A >= 220) ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAliasGridFit;
+            if (ShouldDrawTransparentShadow(color))
+            {
+                float sx = Math.Max(1f, 0.9f * scale);
+                float sy = Math.Max(1f, 1.15f * scale);
+                using (SolidBrush sh = new SolidBrush(Color.FromArgb(Clamp((int)(color.A * 0.72f), 0, 210), 0, 0, 0)))
+                {
+                    g.DrawString(text, physFont, sh, px + sx, py + sy, StringFormat.GenericTypographic);
+                }
+            }
             using (SolidBrush br = new SolidBrush(color))
             {
                 g.DrawString(text, physFont, br, px, py, StringFormat.GenericTypographic);
@@ -1003,7 +1038,7 @@ namespace SpotifyVolumeKnob
                 (float)Math.Round(logicalRect.Width * scale),
                 (float)Math.Round(logicalRect.Height * scale));
 
-            if (_activeDc != IntPtr.Zero && _activeBits != IntPtr.Zero)
+            if (!TransparentSurfaceText && _activeDc != IntPtr.Zero && _activeBits != IntPtr.Zero)
             {
                 uint fmt = Native.DT_SINGLELINE | Native.DT_NOPREFIX;
                 if (sf != null)
@@ -1023,10 +1058,23 @@ namespace SpotifyVolumeKnob
                 return;
             }
 
-            g.TextRenderingHint = (color.A >= 220) ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAliasGridFit;
-            using (SolidBrush br = new SolidBrush(color))
+            g.TextRenderingHint = (!TransparentSurfaceText && color.A >= 220) ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAliasGridFit;
+            using (StringFormat drawSf = CreateTypographicFormat(sf))
             {
-                g.DrawString(text, physFont, br, pr, sf);
+                if (ShouldDrawTransparentShadow(color))
+                {
+                    float sx = Math.Max(1f, 0.9f * scale);
+                    float sy = Math.Max(1f, 1.15f * scale);
+                    RectangleF spr = new RectangleF(pr.X + sx, pr.Y + sy, pr.Width, pr.Height);
+                    using (SolidBrush sh = new SolidBrush(Color.FromArgb(Clamp((int)(color.A * 0.72f), 0, 210), 0, 0, 0)))
+                    {
+                        g.DrawString(text, physFont, sh, spr, drawSf);
+                    }
+                }
+                using (SolidBrush br = new SolidBrush(color))
+                {
+                    g.DrawString(text, physFont, br, pr, drawSf);
+                }
             }
             g.Restore(st);
         }
@@ -1071,6 +1119,16 @@ namespace SpotifyVolumeKnob
                 drawSf.Alignment = hAlign;
                 drawSf.LineAlignment = vAlign;
                 RectangleF pr = new RectangleF(px, py + 0.5f * dpiScale, pw, ph);
+                if (ShouldDrawTransparentShadow(color))
+                {
+                    float sx = Math.Max(1f, 0.9f * dpiScale);
+                    float sy = Math.Max(1f, 1.15f * dpiScale);
+                    RectangleF spr = new RectangleF(pr.X + sx, pr.Y + sy, pr.Width, pr.Height);
+                    using (SolidBrush sh = new SolidBrush(Color.FromArgb(Clamp((int)(color.A * 0.72f), 0, 210), 0, 0, 0)))
+                    {
+                        g.DrawString(text, physFont, sh, spr, drawSf);
+                    }
+                }
                 using (SolidBrush br = new SolidBrush(color))
                 {
                     g.DrawString(text, physFont, br, pr, drawSf);
@@ -1238,7 +1296,13 @@ namespace SpotifyVolumeKnob
 
         private Bitmap _smallSingle;
         private Rectangle _singleScreenBounds;
+        private Bitmap _prevSingle;
+        private Rectangle _prevSingleBounds;
+        private byte[] _lastSinglePixels;
+        private float _singleFadeT = 1f;
         private readonly ImageAttributes _attrColor;
+        private readonly ImageAttributes _attrFade;
+        private readonly ColorMatrix _fadeMatrix = new ColorMatrix();
 
         public BackdropCapture(float saturation)
         {
@@ -1250,8 +1314,13 @@ namespace SpotifyVolumeKnob
             _attrColor = new ImageAttributes();
             _attrColor.SetWrapMode(WrapMode.TileFlipXY);
             _attrColor.SetColorMatrix(CreateVibrancyMatrix(saturation));
+
+            _attrFade = new ImageAttributes();
+            _attrFade.SetWrapMode(WrapMode.TileFlipXY);
         }
 
+        public float Saturation { get { return _saturation; } }
+        public bool IsFading { get { return _singleFadeT < 0.995f && _prevSingle != null; } }
         public bool HasAtlas { get { return _blurredAtlas != null; } }
         public bool HasSingle { get { return _smallSingle != null; } }
         public bool HasImage { get { return _blurredAtlas != null || _smallSingle != null; } }
@@ -1542,57 +1611,500 @@ namespace SpotifyVolumeKnob
         }
 
         /// <summary>
-        /// Fast single-rectangle capture when stationary. Transient full-size & mid bitmaps
-        /// are disposed immediately so only the tiny blurred thumbnail stays in RAM.
+        /// Computes a padded virtual-screen patch around cardScreenRect aligned to the 1/8th atlas grid
+        /// so live background changes (videos, animated wallpapers, window updates) can be patched
+        /// seamlessly into _atlasBits while dragging at 240 Hz!
+        /// </summary>
+        public bool ComputeAtlasPatchRegion(
+            Rectangle cardScreenRect,
+            out Rectangle captureScreenRect,
+            out int patchAx, out int patchAy, out int patchW, out int patchH,
+            out int trimLeft, out int trimTop, out int trimRight, out int trimBottom)
+        {
+            captureScreenRect = Rectangle.Empty;
+            patchAx = patchAy = patchW = patchH = 0;
+            trimLeft = trimTop = trimRight = trimBottom = 0;
+
+            if (_atlasBits == IntPtr.Zero || _atlasW < 4 || _atlasH < 4) return false;
+
+            const int PadCells = 16; // +128 px around the card in every direction
+            const int Apron = 4;     // trim clamped outer blur border on interior seams
+
+            int cx0 = (int)Math.Floor((cardScreenRect.X - _atlasScreenBounds.X) / (float)AtlasScale);
+            int cy0 = (int)Math.Floor((cardScreenRect.Y - _atlasScreenBounds.Y) / (float)AtlasScale);
+            int cx1 = (int)Math.Ceiling((cardScreenRect.Right - _atlasScreenBounds.X) / (float)AtlasScale);
+            int cy1 = (int)Math.Ceiling((cardScreenRect.Bottom - _atlasScreenBounds.Y) / (float)AtlasScale);
+
+            patchAx = Math.Max(0, Math.Min(_atlasW - 1, cx0 - PadCells));
+            patchAy = Math.Max(0, Math.Min(_atlasH - 1, cy0 - PadCells));
+            int ax1 = Math.Max(patchAx + 1, Math.Min(_atlasW, cx1 + PadCells));
+            int ay1 = Math.Max(patchAy + 1, Math.Min(_atlasH, cy1 + PadCells));
+            patchW = ax1 - patchAx;
+            patchH = ay1 - patchAy;
+            if (patchW < 4 || patchH < 4) return false;
+
+            if (patchW > Apron * 2 + 2)
+            {
+                trimLeft = (patchAx > 0) ? Apron : 0;
+                trimRight = (ax1 < _atlasW) ? Apron : 0;
+            }
+            if (patchH > Apron * 2 + 2)
+            {
+                trimTop = (patchAy > 0) ? Apron : 0;
+                trimBottom = (ay1 < _atlasH) ? Apron : 0;
+            }
+
+            int sx = _atlasScreenBounds.X + patchAx * AtlasScale;
+            int sy = _atlasScreenBounds.Y + patchAy * AtlasScale;
+            int swPx = Math.Min(_atlasScreenBounds.Right - sx, patchW * AtlasScale);
+            int shPx = Math.Min(_atlasScreenBounds.Bottom - sy, patchH * AtlasScale);
+            if (swPx < 8 || shPx < 8) return false;
+
+            captureScreenRect = new Rectangle(sx, sy, swPx, shPx);
+            return true;
+        }
+
+        /// <summary>
+        /// Thread-safe, zero-LOH capture and 2-pass blur of a local live screen patch aligned to AtlasScale.
+        /// Runs off the UI thread (~5 ms) so 240 Hz dragging never stalls.
+        /// </summary>
+        public static byte[] CaptureAtlasPatchBytes(Rectangle r, int patchW, int patchH, float saturation)
+        {
+            if (r.Width < 8 || r.Height < 8 || patchW < 2 || patchH < 2) return null;
+
+            IntPtr screenDc = IntPtr.Zero;
+            IntPtr memDc = IntPtr.Zero;
+            IntPtr hBmp = IntPtr.Zero;
+            IntPtr oldBmp = IntPtr.Zero;
+            IntPtr bits = IntPtr.Zero;
+
+            try
+            {
+                screenDc = Native.GetDC(IntPtr.Zero);
+                if (screenDc == IntPtr.Zero) return null;
+                memDc = Native.CreateCompatibleDC(screenDc);
+                if (memDc == IntPtr.Zero) return null;
+
+                Native.BITMAPINFO bmi = new Native.BITMAPINFO();
+                bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(Native.BITMAPINFOHEADER));
+                bmi.bmiHeader.biWidth = r.Width;
+                bmi.bmiHeader.biHeight = -r.Height;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = 0;
+
+                hBmp = Native.CreateDIBSection(screenDc, ref bmi, 0, out bits, IntPtr.Zero, 0);
+                if (hBmp == IntPtr.Zero || bits == IntPtr.Zero) return null;
+                oldBmp = Native.SelectObject(memDc, hBmp);
+
+                if (!Native.BitBlt(memDc, 0, 0, r.Width, r.Height, screenDc, r.X, r.Y, Native.SRCCOPY))
+                {
+                    return null;
+                }
+
+                int rawStride = r.Width * 4;
+                byte[] rowBuf = new byte[rawStride];
+                int[] accB = new int[patchW];
+                int[] accG = new int[patchW];
+                int[] accR = new int[patchW];
+                int[] sampleX = new int[patchW * 4];
+                int maxX = r.Width - 1;
+                int maxY = r.Height - 1;
+
+                for (int ax = 0; ax < patchW; ax++)
+                {
+                    int baseX = ax * AtlasScale;
+                    for (int ox = 0; ox < 4; ox++)
+                    {
+                        int sx = baseX + 1 + ox * 2;
+                        if (sx > maxX) sx = maxX;
+                        sampleX[ax * 4 + ox] = sx * 4;
+                    }
+                }
+
+                byte[] bufA = new byte[patchW * patchH * 4];
+                byte[] bufB = new byte[patchW * patchH * 4];
+                int di = 0;
+
+                for (int ay = 0; ay < patchH; ay++)
+                {
+                    Array.Clear(accB, 0, patchW);
+                    Array.Clear(accG, 0, patchW);
+                    Array.Clear(accR, 0, patchW);
+                    int baseY = ay * AtlasScale;
+
+                    for (int oy = 0; oy < 4; oy++)
+                    {
+                        int sy = baseY + 1 + oy * 2;
+                        if (sy > maxY) sy = maxY;
+                        IntPtr rowPtr = new IntPtr(bits.ToInt64() + (long)sy * rawStride);
+                        Marshal.Copy(rowPtr, rowBuf, 0, rawStride);
+
+                        for (int ax = 0; ax < patchW; ax++)
+                        {
+                            int bi = ax * 4;
+                            int i0 = sampleX[bi];
+                            int i1 = sampleX[bi + 1];
+                            int i2 = sampleX[bi + 2];
+                            int i3 = sampleX[bi + 3];
+                            accB[ax] += rowBuf[i0] + rowBuf[i1] + rowBuf[i2] + rowBuf[i3];
+                            accG[ax] += rowBuf[i0 + 1] + rowBuf[i1 + 1] + rowBuf[i2 + 1] + rowBuf[i3 + 1];
+                            accR[ax] += rowBuf[i0 + 2] + rowBuf[i1 + 2] + rowBuf[i2 + 2] + rowBuf[i3 + 2];
+                        }
+                    }
+
+                    for (int ax = 0; ax < patchW; ax++)
+                    {
+                        bufA[di++] = (byte)(accB[ax] >> 4);
+                        bufA[di++] = (byte)(accG[ax] >> 4);
+                        bufA[di++] = (byte)(accR[ax] >> 4);
+                        bufA[di++] = 255;
+                    }
+                }
+
+                BoxBlurHorizontal(bufA, bufB, patchW, patchH, 2);
+                BoxBlurVertical(bufB, bufA, patchW, patchH, 2);
+                BoxBlurHorizontal(bufA, bufB, patchW, patchH, 2);
+                BoxBlurVertical(bufB, bufA, patchW, patchH, 2);
+
+                if (Math.Abs(saturation - 1f) > 0.02f)
+                {
+                    int total = patchW * patchH * 4;
+                    for (int i = 0; i < total; i += 4)
+                    {
+                        float b = bufA[i];
+                        float g = bufA[i + 1];
+                        float rv = bufA[i + 2];
+                        float l = 0.2126f * rv + 0.7152f * g + 0.0722f * b;
+
+                        int nr = (int)(l + (rv - l) * saturation);
+                        int ng = (int)(l + (g - l) * saturation);
+                        int nb = (int)(l + (b - l) * saturation);
+
+                        bufA[i] = (byte)(nb < 0 ? 0 : (nb > 255 ? 255 : nb));
+                        bufA[i + 1] = (byte)(ng < 0 ? 0 : (ng > 255 ? 255 : ng));
+                        bufA[i + 2] = (byte)(nr < 0 ? 0 : (nr > 255 ? 255 : nr));
+                        bufA[i + 3] = 255;
+                    }
+                }
+
+                return bufA;
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (memDc != IntPtr.Zero && oldBmp != IntPtr.Zero) Native.SelectObject(memDc, oldBmp);
+                if (hBmp != IntPtr.Zero) Native.DeleteObject(hBmp);
+                if (memDc != IntPtr.Zero) Native.DeleteDC(memDc);
+                if (screenDc != IntPtr.Zero) Native.ReleaseDC(IntPtr.Zero, screenDc);
+            }
+        }
+
+        /// <summary>
+        /// Stamps the clean interior of a freshly captured live patch directly into _atlasBits on the UI thread.
+        /// Returns true if any atlas pixel changed noticeably.
+        /// </summary>
+        public bool ApplyAtlasPatchBytes(
+            byte[] patchBytes,
+            int patchAx, int patchAy, int patchW, int patchH,
+            int trimLeft, int trimTop, int trimRight, int trimBottom)
+        {
+            if (_atlasBits == IntPtr.Zero || _bufA == null || patchBytes == null) return false;
+            if (patchAx < 0 || patchAy < 0 || patchAx + patchW > _atlasW || patchAy + patchH > _atlasH) return false;
+            if (patchBytes.Length < patchW * patchH * 4) return false;
+
+            int x0 = trimLeft;
+            int y0 = trimTop;
+            int x1 = patchW - trimRight;
+            int y1 = patchH - trimBottom;
+            int copyW = x1 - x0;
+            if (copyW <= 0 || y1 <= y0) return false;
+
+            int copyBytes = copyW * 4;
+            int srcStride = patchW * 4;
+            int dstStride = _atlasW * 4;
+            bool changed = false;
+
+            for (int y = y0; y < y1; y++)
+            {
+                int srcOff = y * srcStride + x0 * 4;
+                int dstRow = (patchAy + y) * dstStride + (patchAx + x0) * 4;
+                if (!changed)
+                {
+                    for (int k = 0; k < copyBytes; k += 4)
+                    {
+                        int db = patchBytes[srcOff + k] - _bufA[dstRow + k]; if (db < 0) db = -db;
+                        int dg = patchBytes[srcOff + k + 1] - _bufA[dstRow + k + 1]; if (dg < 0) dg = -dg;
+                        int dr = patchBytes[srcOff + k + 2] - _bufA[dstRow + k + 2]; if (dr < 0) dr = -dr;
+                        if (db > 2 || dg > 2 || dr > 2) { changed = true; break; }
+                    }
+                }
+                Buffer.BlockCopy(patchBytes, srcOff, _bufA, dstRow, copyBytes);
+                Marshal.Copy(patchBytes, srcOff, new IntPtr(_atlasBits.ToInt64() + dstRow), copyBytes);
+            }
+
+            return changed;
+        }
+
+        /// <summary>
+        /// Thread-safe, zero-LOH capture of a single screen rectangle into a tiny 1/8th-scale
+        /// 2-pass blurred thumbnail (~2–4 KB). Safe to run on a background ThreadPool worker.
+        /// </summary>
+        public static Bitmap CaptureBlurredThumbnail(Rectangle r, float saturation, out byte[] rawPixels)
+        {
+            rawPixels = null;
+            if (r.Width < 8 || r.Height < 8) return null;
+
+            IntPtr screenDc = IntPtr.Zero;
+            IntPtr memDc = IntPtr.Zero;
+            IntPtr hBmp = IntPtr.Zero;
+            IntPtr oldBmp = IntPtr.Zero;
+            IntPtr bits = IntPtr.Zero;
+
+            try
+            {
+                screenDc = Native.GetDC(IntPtr.Zero);
+                if (screenDc == IntPtr.Zero) return null;
+                memDc = Native.CreateCompatibleDC(screenDc);
+                if (memDc == IntPtr.Zero) return null;
+
+                Native.BITMAPINFO bmi = new Native.BITMAPINFO();
+                bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(Native.BITMAPINFOHEADER));
+                bmi.bmiHeader.biWidth = r.Width;
+                bmi.bmiHeader.biHeight = -r.Height; // top-down DIB
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = 0;
+
+                hBmp = Native.CreateDIBSection(screenDc, ref bmi, 0, out bits, IntPtr.Zero, 0);
+                if (hBmp == IntPtr.Zero || bits == IntPtr.Zero) return null;
+                oldBmp = Native.SelectObject(memDc, hBmp);
+
+                if (!Native.BitBlt(memDc, 0, 0, r.Width, r.Height, screenDc, r.X, r.Y, Native.SRCCOPY))
+                {
+                    return null;
+                }
+
+                int sw = Math.Max(12, Math.Min(r.Width, r.Width / AtlasScale));
+                int sh = Math.Max(8, Math.Min(r.Height, r.Height / AtlasScale));
+                int rawStride = r.Width * 4;
+                byte[] rowBuf = new byte[rawStride];
+                int[] accB = new int[sw];
+                int[] accG = new int[sw];
+                int[] accR = new int[sw];
+                int[] sampleX = new int[sw * 4];
+
+                float stepX = r.Width / (float)sw;
+                float stepY = r.Height / (float)sh;
+                int maxX = r.Width - 1;
+                int maxY = r.Height - 1;
+
+                for (int ax = 0; ax < sw; ax++)
+                {
+                    float x0 = ax * stepX;
+                    for (int ox = 0; ox < 4; ox++)
+                    {
+                        int sx = (int)(x0 + (ox + 0.5f) * 0.25f * stepX);
+                        if (sx > maxX) sx = maxX;
+                        sampleX[ax * 4 + ox] = sx * 4;
+                    }
+                }
+
+                byte[] bufA = new byte[sw * sh * 4];
+                byte[] bufB = new byte[sw * sh * 4];
+                int di = 0;
+
+                for (int ay = 0; ay < sh; ay++)
+                {
+                    Array.Clear(accB, 0, sw);
+                    Array.Clear(accG, 0, sw);
+                    Array.Clear(accR, 0, sw);
+                    float y0 = ay * stepY;
+
+                    for (int oy = 0; oy < 4; oy++)
+                    {
+                        int sy = (int)(y0 + (oy + 0.5f) * 0.25f * stepY);
+                        if (sy > maxY) sy = maxY;
+                        IntPtr rowPtr = new IntPtr(bits.ToInt64() + (long)sy * rawStride);
+                        Marshal.Copy(rowPtr, rowBuf, 0, rawStride);
+
+                        for (int ax = 0; ax < sw; ax++)
+                        {
+                            int baseIx = ax * 4;
+                            int i0 = sampleX[baseIx];
+                            int i1 = sampleX[baseIx + 1];
+                            int i2 = sampleX[baseIx + 2];
+                            int i3 = sampleX[baseIx + 3];
+                            accB[ax] += rowBuf[i0] + rowBuf[i1] + rowBuf[i2] + rowBuf[i3];
+                            accG[ax] += rowBuf[i0 + 1] + rowBuf[i1 + 1] + rowBuf[i2 + 1] + rowBuf[i3 + 1];
+                            accR[ax] += rowBuf[i0 + 2] + rowBuf[i1 + 2] + rowBuf[i2 + 2] + rowBuf[i3 + 2];
+                        }
+                    }
+
+                    for (int ax = 0; ax < sw; ax++)
+                    {
+                        bufA[di++] = (byte)(accB[ax] >> 4);
+                        bufA[di++] = (byte)(accG[ax] >> 4);
+                        bufA[di++] = (byte)(accR[ax] >> 4);
+                        bufA[di++] = 255;
+                    }
+                }
+
+                // 2-pass separable box blur (identical creamy frosted bokeh to live dragging!)
+                BoxBlurHorizontal(bufA, bufB, sw, sh, 2);
+                BoxBlurVertical(bufB, bufA, sw, sh, 2);
+                BoxBlurHorizontal(bufA, bufB, sw, sh, 2);
+                BoxBlurVertical(bufB, bufA, sw, sh, 2);
+
+                if (Math.Abs(saturation - 1f) > 0.02f)
+                {
+                    int total = sw * sh * 4;
+                    for (int i = 0; i < total; i += 4)
+                    {
+                        float b = bufA[i];
+                        float g = bufA[i + 1];
+                        float rv = bufA[i + 2];
+                        float l = 0.2126f * rv + 0.7152f * g + 0.0722f * b;
+
+                        int nr = (int)(l + (rv - l) * saturation);
+                        int ng = (int)(l + (g - l) * saturation);
+                        int nb = (int)(l + (b - l) * saturation);
+
+                        bufA[i] = (byte)(nb < 0 ? 0 : (nb > 255 ? 255 : nb));
+                        bufA[i + 1] = (byte)(ng < 0 ? 0 : (ng > 255 ? 255 : ng));
+                        bufA[i + 2] = (byte)(nr < 0 ? 0 : (nr > 255 ? 255 : nr));
+                        bufA[i + 3] = 255;
+                    }
+                }
+
+                Bitmap thumb = new Bitmap(sw, sh, PixelFormat.Format32bppPArgb);
+                BitmapData bd = thumb.LockBits(new Rectangle(0, 0, sw, sh), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                try
+                {
+                    int dstStride = Math.Abs(bd.Stride);
+                    int srcStride = sw * 4;
+                    if (dstStride == srcStride)
+                    {
+                        Marshal.Copy(bufA, 0, bd.Scan0, bufA.Length);
+                    }
+                    else
+                    {
+                        for (int y = 0; y < sh; y++)
+                        {
+                            Marshal.Copy(bufA, y * srcStride, new IntPtr(bd.Scan0.ToInt64() + (long)y * dstStride), srcStride);
+                        }
+                    }
+                }
+                finally
+                {
+                    thumb.UnlockBits(bd);
+                }
+
+                rawPixels = bufA;
+                return thumb;
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (memDc != IntPtr.Zero && oldBmp != IntPtr.Zero) Native.SelectObject(memDc, oldBmp);
+                if (hBmp != IntPtr.Zero) Native.DeleteObject(hBmp);
+                if (memDc != IntPtr.Zero) Native.DeleteDC(memDc);
+                if (screenDc != IntPtr.Zero) Native.ReleaseDC(IntPtr.Zero, screenDc);
+            }
+        }
+
+        /// <summary>
+        /// Commits a freshly captured blurred thumbnail on the UI thread.
+        /// Returns false (disposing nextThumb) when the backdrop is effectively unchanged,
+        /// avoiding redundant overlay repaints; otherwise begins a silky ~140 ms cross-fade.
+        /// </summary>
+        public bool CommitCapturedSingle(Bitmap nextThumb, byte[] nextPixels, Rectangle screenRect)
+        {
+            if (nextThumb == null) return false;
+
+            bool sameBounds =
+                Math.Abs(screenRect.X - _singleScreenBounds.X) <= 2 &&
+                Math.Abs(screenRect.Y - _singleScreenBounds.Y) <= 2 &&
+                Math.Abs(screenRect.Width - _singleScreenBounds.Width) <= 2 &&
+                Math.Abs(screenRect.Height - _singleScreenBounds.Height) <= 2;
+
+            if (sameBounds && _smallSingle != null && _lastSinglePixels != null &&
+                nextPixels != null && _lastSinglePixels.Length == nextPixels.Length)
+            {
+                int maxDiff = 0;
+                long sumDiff = 0;
+                int len = nextPixels.Length;
+                for (int i = 0; i < len; i += 4)
+                {
+                    int db = nextPixels[i] - _lastSinglePixels[i]; if (db < 0) db = -db;
+                    int dg = nextPixels[i + 1] - _lastSinglePixels[i + 1]; if (dg < 0) dg = -dg;
+                    int dr = nextPixels[i + 2] - _lastSinglePixels[i + 2]; if (dr < 0) dr = -dr;
+                    if (db > maxDiff) maxDiff = db;
+                    if (dg > maxDiff) maxDiff = dg;
+                    if (dr > maxDiff) maxDiff = dr;
+                    sumDiff += db + dg + dr;
+                }
+                float avgDiff = sumDiff / (float)Math.Max(1, (len / 4) * 3);
+                if (maxDiff <= 3 && avgDiff < 1.0f)
+                {
+                    nextThumb.Dispose();
+                    return false;
+                }
+            }
+
+            if (_prevSingle != null) { _prevSingle.Dispose(); _prevSingle = null; }
+            if (_smallSingle != null)
+            {
+                _prevSingle = _smallSingle;
+                _prevSingleBounds = _singleScreenBounds;
+                _singleFadeT = 0f;
+            }
+            else
+            {
+                _singleFadeT = 1f;
+            }
+
+            _smallSingle = nextThumb;
+            _singleScreenBounds = screenRect;
+            _lastSinglePixels = nextPixels;
+            return true;
+        }
+
+        public void StepFade(float dt)
+        {
+            if (_singleFadeT >= 1f) return;
+            _singleFadeT = Math.Min(1f, _singleFadeT + dt * 15.0f);
+            if (_singleFadeT >= 1f && _prevSingle != null)
+            {
+                _prevSingle.Dispose();
+                _prevSingle = null;
+            }
+        }
+
+        /// <summary>
+        /// Fast single-rectangle capture when stationary. Uses zero-LOH native DIB capture
+        /// and 2-pass blur matching the live drag atlas.
         /// </summary>
         public bool CaptureSingle(Rectangle r)
         {
             if (r.Width < 8 || r.Height < 8) return false;
+            byte[] px;
+            Bitmap thumb = CaptureBlurredThumbnail(r, _saturation, out px);
+            if (thumb == null) return false;
 
-            try
-            {
-                int sw = Math.Max(12, Math.Min(r.Width, r.Width / 8));
-                int sh = Math.Max(8, Math.Min(r.Height, r.Height / 8));
-                int mw = Math.Min(r.Width, sw * 3);
-                int mh = Math.Min(r.Height, sh * 3);
-
-                Ensure(ref _smallSingle, sw, sh, PixelFormat.Format32bppPArgb);
-
-                using (Bitmap rawSingle = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppRgb))
-                using (Bitmap midSingle = new Bitmap(mw, mh, PixelFormat.Format32bppRgb))
-                {
-                    using (Graphics g = Graphics.FromImage(rawSingle))
-                    {
-                        g.CopyFromScreen(r.X, r.Y, 0, 0, r.Size, CopyPixelOperation.SourceCopy);
-                    }
-
-                    using (Graphics g = Graphics.FromImage(midSingle))
-                    {
-                        g.CompositingMode = CompositingMode.SourceCopy;
-                        g.InterpolationMode = InterpolationMode.Bilinear;
-                        g.PixelOffsetMode = PixelOffsetMode.Half;
-                        g.DrawImage(rawSingle, new Rectangle(0, 0, mw, mh), 0, 0, r.Width, r.Height, GraphicsUnit.Pixel, _attrTile);
-                    }
-
-                    using (Graphics g = Graphics.FromImage(_smallSingle))
-                    {
-                        g.CompositingMode = CompositingMode.SourceCopy;
-                        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                        g.PixelOffsetMode = PixelOffsetMode.Half;
-                        g.DrawImage(midSingle, new Rectangle(0, 0, sw, sh), 0, 0, mw, mh, GraphicsUnit.Pixel, _attrColor);
-                    }
-
-                    // Ensure byte 3 (alpha) is strictly 255 so tinted glass + GDI ClearType always stay valid PArgb
-                    ForceOpaqueAlpha(_smallSingle);
-                }
-
-                _singleScreenBounds = r;
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
+            if (_prevSingle != null) { _prevSingle.Dispose(); _prevSingle = null; }
+            if (_smallSingle != null) _smallSingle.Dispose();
+            _smallSingle = thumb;
+            _singleScreenBounds = r;
+            _lastSinglePixels = px;
+            _singleFadeT = 1f;
+            return true;
         }
 
         private static void ForceOpaqueAlpha(Bitmap bmp)
@@ -1646,10 +2158,6 @@ namespace SpotifyVolumeKnob
             bool excluded = Native.TrySetCaptureExcluded(hwnd, true);
             try
             {
-                if (excluded)
-                {
-                    try { Native.DwmFlush(); Native.DwmFlush(); } catch { }
-                }
                 return CaptureSingle(r);
             }
             finally
@@ -1685,6 +2193,9 @@ namespace SpotifyVolumeKnob
                 g.DrawImage(_blurredAtlas, new RectangleF(0, 0, sw, sh), new RectangleF(sx, sy, rw, rh), GraphicsUnit.Pixel);
             }
 
+            if (_prevSingle != null) { _prevSingle.Dispose(); _prevSingle = null; }
+            _singleFadeT = 1f;
+            _lastSinglePixels = null;
             _singleScreenBounds = screenRect;
             return true;
         }
@@ -1713,11 +2224,36 @@ namespace SpotifyVolumeKnob
         public void ReleaseAll()
         {
             ReleaseAtlas();
+            if (_prevSingle != null)
+            {
+                _prevSingle.Dispose();
+                _prevSingle = null;
+            }
             if (_smallSingle != null)
             {
                 _smallSingle.Dispose();
                 _smallSingle = null;
             }
+            _lastSinglePixels = null;
+            _singleFadeT = 1f;
+        }
+
+        private static void DrawSingleBitmap(Graphics g, Bitmap bmp, Rectangle srcBounds, RectangleF destRect, Rectangle screenRect, ImageAttributes attrs)
+        {
+            float sx = (screenRect.X - srcBounds.X) * (bmp.Width / (float)Math.Max(1, srcBounds.Width));
+            float sy = (screenRect.Y - srcBounds.Y) * (bmp.Height / (float)Math.Max(1, srcBounds.Height));
+            float sw = screenRect.Width * (bmp.Width / (float)Math.Max(1, srcBounds.Width));
+            float sh = screenRect.Height * (bmp.Height / (float)Math.Max(1, srcBounds.Height));
+            if (sx < 0f) sx = 0f;
+            if (sy < 0f) sy = 0f;
+            if (sx + sw > bmp.Width) sw = bmp.Width - sx;
+            if (sy + sh > bmp.Height) sh = bmp.Height - sy;
+            if (sw < 1f) sw = 1f;
+            if (sh < 1f) sh = 1f;
+
+            g.InterpolationMode = InterpolationMode.Bilinear;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            g.DrawImage(bmp, Rectangle.Round(destRect), sx, sy, sw, sh, GraphicsUnit.Pixel, attrs);
         }
 
         /// <summary>
@@ -1734,21 +2270,17 @@ namespace SpotifyVolumeKnob
 
             if (_smallSingle != null)
             {
-                float sx = (screenRect.X - _singleScreenBounds.X) * (_smallSingle.Width / (float)Math.Max(1, _singleScreenBounds.Width));
-                float sy = (screenRect.Y - _singleScreenBounds.Y) * (_smallSingle.Height / (float)Math.Max(1, _singleScreenBounds.Height));
-                float sw = screenRect.Width * (_smallSingle.Width / (float)Math.Max(1, _singleScreenBounds.Width));
-                float sh = screenRect.Height * (_smallSingle.Height / (float)Math.Max(1, _singleScreenBounds.Height));
-                if (sx < 0f) sx = 0f;
-                if (sy < 0f) sy = 0f;
-                if (sx + sw > _smallSingle.Width) sw = _smallSingle.Width - sx;
-                if (sy + sh > _smallSingle.Height) sh = _smallSingle.Height - sy;
-                if (sw < 1f) sw = 1f;
-                if (sh < 1f) sh = 1f;
-
-                // Already heavily Gaussian-blurred 1/8th bitmap: Bilinear is visually identical and ~6x faster than HighQualityBicubic
-                g.InterpolationMode = InterpolationMode.Bilinear;
-                g.PixelOffsetMode = PixelOffsetMode.Half;
-                g.DrawImage(_smallSingle, Rectangle.Round(destRect), sx, sy, sw, sh, GraphicsUnit.Pixel, _attrTile);
+                if (_singleFadeT < 0.995f && _prevSingle != null)
+                {
+                    DrawSingleBitmap(g, _prevSingle, _prevSingleBounds, destRect, screenRect, _attrTile);
+                    _fadeMatrix.Matrix33 = Gfx.EaseOutCubic(_singleFadeT);
+                    _attrFade.SetColorMatrix(_fadeMatrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                    DrawSingleBitmap(g, _smallSingle, _singleScreenBounds, destRect, screenRect, _attrFade);
+                }
+                else
+                {
+                    DrawSingleBitmap(g, _smallSingle, _singleScreenBounds, destRect, screenRect, _attrTile);
+                }
                 return true;
             }
 
@@ -1809,6 +2341,7 @@ namespace SpotifyVolumeKnob
             ReleaseAll();
             _attrTile.Dispose();
             _attrColor.Dispose();
+            _attrFade.Dispose();
         }
     }
 
@@ -2038,6 +2571,17 @@ namespace SpotifyVolumeKnob
 
         public static void DrawGlassRim(Graphics g, RectangleF r, float radius, float lightAngle, float strength)
         {
+            DrawGlassRimColored(g, r, radius, Color.White, 46f, 22f, strength);
+        }
+
+        public static void DrawGlassRimTinted(Graphics g, RectangleF r, float radius, Color accent, float strength)
+        {
+            Color tintRim = Gfx.Lerp(Color.White, accent, 0.35f);
+            DrawGlassRimColored(g, r, radius, tintRim, 54f, 24f, strength);
+        }
+
+        private static void DrawGlassRimColored(Graphics g, RectangleF r, float radius, Color rimColor, float topAlpha, float botAlpha, float strength)
+        {
             using (GraphicsPath path = Gfx.RoundRect(r, radius))
             {
                 // Crisp dark outer hairline so the window separates cleanly from any wallpaper
@@ -2049,8 +2593,8 @@ namespace SpotifyVolumeKnob
 
                 // Subtle, even, calm 1px inner edge (no loud flashing corner shine)
                 using (LinearGradientBrush rim = new LinearGradientBrush(Gfx.Inset(r, -1f),
-                    Color.FromArgb(Gfx.Clamp((int)(46 * strength), 0, 255), 255, 255, 255),
-                    Color.FromArgb(Gfx.Clamp((int)(22 * strength), 0, 255), 255, 255, 255), 90f))
+                    Color.FromArgb(Gfx.Clamp((int)(topAlpha * strength), 0, 255), rimColor.R, rimColor.G, rimColor.B),
+                    Color.FromArgb(Gfx.Clamp((int)(botAlpha * strength), 0, 255), rimColor.R, rimColor.G, rimColor.B), 90f))
                 using (Pen rp = new Pen(rim, 1.0f))
                 {
                     g.DrawPath(rp, path);

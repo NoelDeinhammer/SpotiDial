@@ -1,7 +1,7 @@
 {
-  "version": "3.0.0",
-  "tag": "v3.0.0",
+  "version": "3.1.0",
+  "tag": "v3.1.0",
   "asset": "SpotifyVolumeKnob.exe",
-  "url": "https://github.com/NoelDeinhammer/SpotiDial/releases/download/v3.0.0/SpotifyVolumeKnob.exe",
-  "sha256": "21c0af1d86b1fd378f1e727130d3f2b242e09e44318ff1bdd01c529f8fba4f4f"
+  "url": "https://github.com/NoelDeinhammer/SpotiDial/releases/download/v3.1.0/SpotifyVolumeKnob.exe",
+  "sha256": "4412fc04f1250e41346e44d803d3bb9b5618332076c0487605e90c717c6d00bb"
 }
