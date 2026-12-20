@@ -97,6 +97,8 @@ namespace SpotifyVolumeKnob
         private Icon _customIcon;
         private Color _lastTrayAccent = Color.Empty;
         private SettingsForm _settingsForm;
+        private UpdateInfo _lastDownloadInfo;
+        private System.Windows.Forms.Timer _postUpdateShowTimer;
         private System.Windows.Forms.Timer _startupTrimTimer;
 
         public TrayAppContext(float dpi, bool justUpdated)
@@ -134,6 +136,7 @@ namespace SpotifyVolumeKnob
             };
             _updater.DownloadStarted += delegate(UpdateInfo info)
             {
+                _lastDownloadInfo = info;
                 EnsureSettingsForm();
                 _settingsForm.ShowWhatsNewTab(info);
             };
@@ -186,6 +189,23 @@ namespace SpotifyVolumeKnob
                     Lang.T("app.title"),
                     Lang.F("upd.updated", AppUpdater.CurrentVersionText),
                     ToolTipIcon.Info);
+
+                bool needsRemoteNotes;
+                ChangelogEntry installedEntry = ChangelogData.ConsumePendingUpdate(out needsRemoteNotes);
+                _postUpdateShowTimer = new System.Windows.Forms.Timer();
+                _postUpdateShowTimer.Interval = 180;
+                _postUpdateShowTimer.Tick += delegate
+                {
+                    if (_postUpdateShowTimer != null)
+                    {
+                        _postUpdateShowTimer.Stop();
+                        _postUpdateShowTimer.Dispose();
+                        _postUpdateShowTimer = null;
+                    }
+                    EnsureSettingsForm();
+                    _settingsForm.ShowWhatsNewInstalled(installedEntry, needsRemoteNotes);
+                };
+                _postUpdateShowTimer.Start();
             }
             else
             {
@@ -526,6 +546,7 @@ namespace SpotifyVolumeKnob
         {
             try { _settings.Save(); } catch { }
             try { _settings.SaveRestartSnapshot(); } catch { }
+            try { ChangelogData.SavePendingUpdate(_lastDownloadInfo ?? _updater.Available); } catch { }
             try { _trayIcon.Visible = false; } catch { }
             try { _input.Dispose(); } catch { }
             try { _trackMonitor.Dispose(); } catch { }
@@ -721,6 +742,12 @@ namespace SpotifyVolumeKnob
         {
             if (disposing)
             {
+                if (_postUpdateShowTimer != null)
+                {
+                    _postUpdateShowTimer.Stop();
+                    _postUpdateShowTimer.Dispose();
+                    _postUpdateShowTimer = null;
+                }
                 if (_startupTrimTimer != null)
                 {
                     _startupTrimTimer.Stop();
