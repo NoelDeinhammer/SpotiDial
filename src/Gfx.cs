@@ -206,6 +206,18 @@ namespace SpotifyVolumeKnob
 
         public int Width { get { return _width; } }
         public int Height { get { return _height; } }
+        public IntPtr MemDc { get { return _memDc; } }
+        public IntPtr Bits { get { return _bits; } }
+
+        public void BindForGdiText()
+        {
+            Gfx.SetActiveSurface(_memDc, _bits, _width, _height);
+        }
+
+        public void UnbindForGdiText()
+        {
+            Gfx.ClearActiveSurface();
+        }
 
         public Bitmap BeginDraw(int width, int height)
         {
@@ -416,6 +428,206 @@ namespace SpotifyVolumeKnob
         private static readonly bool HasSegoeVar = CheckFontInstalled("Segoe UI Variable Text");
         private static readonly bool HasSegoeVarDisplay = CheckFontInstalled("Segoe UI Variable Display");
 
+        [ThreadStatic] private static IntPtr _activeDc;
+        [ThreadStatic] private static IntPtr _activeBits;
+        [ThreadStatic] private static int _activeW;
+        [ThreadStatic] private static int _activeH;
+        [ThreadStatic] private static int[] _gdiRowBuf;
+        [ThreadStatic] private static byte[] _gdiAlphaBuf;
+        private static readonly System.Collections.Generic.Dictionary<string, IntPtr> _hFontCache =
+            new System.Collections.Generic.Dictionary<string, IntPtr>(StringComparer.OrdinalIgnoreCase);
+
+        internal static void SetActiveSurface(IntPtr memDc, IntPtr bits, int width, int height)
+        {
+            _activeDc = memDc;
+            _activeBits = bits;
+            _activeW = width;
+            _activeH = height;
+        }
+
+        internal static void ClearActiveSurface()
+        {
+            _activeDc = IntPtr.Zero;
+            _activeBits = IntPtr.Zero;
+            _activeW = 0;
+            _activeH = 0;
+        }
+
+        private static IntPtr GetCachedHFont(Font font)
+        {
+            string key = font.Name + "|" + ((int)Math.Round(font.Size)).ToString() + "|" + (font.Bold ? "700" : "0");
+            lock (_hFontCache)
+            {
+                IntPtr existing;
+                if (_hFontCache.TryGetValue(key, out existing)) return existing;
+
+                int physPx = Math.Max(9, (int)Math.Round(font.Size));
+                string face = font.Name;
+                int weight = 400;
+                if (face.IndexOf("Semibold", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    weight = 600;
+                    face = "Segoe UI Semibold";
+                }
+                else if (font.Bold)
+                {
+                    weight = 700;
+                    face = "Segoe UI";
+                }
+                else if (face.StartsWith("Segoe UI", StringComparison.OrdinalIgnoreCase))
+                {
+                    face = "Segoe UI";
+                }
+
+                IntPtr hf = Native.CreateFontW(
+                    -physPx, 0, 0, 0, weight,
+                    font.Italic ? 1u : 0u, 0u, 0u,
+                    Native.DEFAULT_CHARSET, 0u, 0u,
+                    Native.CLEARTYPE_NATURAL_QUALITY, 0u, face);
+                _hFontCache[key] = hf;
+                return hf;
+            }
+        }
+
+        private static Color BlendOverRgb(Color bg, Color fg)
+        {
+            float a = fg.A / 255f;
+            int r = Clamp((int)Math.Round(bg.R + (fg.R - bg.R) * a), 0, 255);
+            int g = Clamp((int)Math.Round(bg.G + (fg.G - bg.G) * a), 0, 255);
+            int b = Clamp((int)Math.Round(bg.B + (fg.B - bg.B) * a), 0, 255);
+            return Color.FromArgb(255, r, g, b);
+        }
+
+        private static void DrawGdiTextOnActiveSurface(Graphics g, string text, Font physFont, Color color, RectangleF physRect, uint fmt, bool clipToRect)
+        {
+            IntPtr dc = _activeDc;
+            IntPtr bits = _activeBits;
+            int surfW = _activeW;
+            int surfH = _activeH;
+            if (dc == IntPtr.Zero || bits == IntPtr.Zero || surfW <= 0 || surfH <= 0) return;
+
+            g.Flush(FlushIntention.Sync);
+
+            RectangleF visClip = g.VisibleClipBounds;
+            int cl = Math.Max(0, (int)Math.Floor(visClip.Left));
+            int ct = Math.Max(0, (int)Math.Floor(visClip.Top));
+            int cr = Math.Min(surfW, (int)Math.Ceiling(visClip.Right));
+            int cb = Math.Min(surfH, (int)Math.Ceiling(visClip.Bottom));
+            if (cr <= cl || cb <= ct) return;
+
+            int rl = (int)Math.Round(physRect.X);
+            int rt = (int)Math.Round(physRect.Y);
+            int rr = (int)Math.Round(physRect.Right);
+            int rb = (int)Math.Round(physRect.Bottom);
+            if (rr <= rl || rb <= rt) return;
+
+            // Clamp alpha-snapshot region strictly to the clipped draw box
+            int sl = Math.Max(cl, rl);
+            int st = Math.Max(ct, rt);
+            int sr = Math.Min(cr, rr);
+            int sb = Math.Min(cb, rb);
+            if (sr <= sl || sb <= st) return;
+
+            int rw = sr - sl;
+            int rh = sb - st;
+            if (_gdiRowBuf == null || _gdiRowBuf.Length < rw) _gdiRowBuf = new int[rw];
+            if (_gdiAlphaBuf == null || _gdiAlphaBuf.Length < rw * rh) _gdiAlphaBuf = new byte[rw * rh];
+            int[] rowBuf = _gdiRowBuf;
+            byte[] alphaBuf = _gdiAlphaBuf;
+
+            int strideBytes = surfW * 4;
+            int sumR = 0, sumG = 0, sumB = 0, sumCnt = 0;
+
+            for (int y = 0; y < rh; y++)
+            {
+                IntPtr rowPtr = IntPtr.Add(bits, (st + y) * strideBytes + sl * 4);
+                Marshal.Copy(rowPtr, rowBuf, 0, rw);
+                int aOff = y * rw;
+                bool edgeRow = (y == 0 || y == rh - 1 || y == rh / 2);
+                for (int x = 0; x < rw; x++)
+                {
+                    int px = rowBuf[x];
+                    byte oa = (byte)((px >> 24) & 0xFF);
+                    alphaBuf[aOff + x] = oa;
+                    if (oa >= 240 && edgeRow && (x == 0 || x == rw - 1 || x == rw / 2))
+                    {
+                        sumR += (px >> 16) & 0xFF;
+                        sumG += (px >> 8) & 0xFF;
+                        sumB += px & 0xFF;
+                        sumCnt++;
+                    }
+                }
+            }
+
+            Color drawCol = color;
+            if (color.A < 255)
+            {
+                Color bg = sumCnt > 0
+                    ? Color.FromArgb(255, sumR / sumCnt, sumG / sumCnt, sumB / sumCnt)
+                    : Color.FromArgb(255, 24, 26, 32);
+                drawCol = BlendOverRgb(bg, color);
+            }
+
+            int savedDc = Native.SaveDC(dc);
+            if (clipToRect) Native.IntersectClipRect(dc, sl, st, sr, sb);
+            else Native.IntersectClipRect(dc, cl, ct, cr, cb);
+
+            IntPtr hFont = GetCachedHFont(physFont);
+            IntPtr oldFont = Native.SelectObject(dc, hFont);
+            Native.SetBkMode(dc, Native.GDI_TRANSPARENT);
+            Native.SetTextColor(dc, (uint)(drawCol.R | (drawCol.G << 8) | (drawCol.B << 16)));
+
+            Native.RECT rect = new Native.RECT(rl, rt, rr, rb);
+            Native.DrawTextW(dc, text, text.Length, ref rect, fmt);
+
+            Native.SelectObject(dc, oldFont);
+            Native.RestoreDC(dc, savedDc);
+
+            // Restore exact original alpha bytes so UpdateLayeredWindow never shows transparent holes!
+            for (int y = 0; y < rh; y++)
+            {
+                IntPtr rowPtr = IntPtr.Add(bits, (st + y) * strideBytes + sl * 4);
+                Marshal.Copy(rowPtr, rowBuf, 0, rw);
+                int aOff = y * rw;
+                for (int x = 0; x < rw; x++)
+                {
+                    int oa = alphaBuf[aOff + x];
+                    int px = rowBuf[x];
+                    if (oa < 255)
+                    {
+                        if (oa == 0)
+                        {
+                            rowBuf[x] = 0;
+                        }
+                        else
+                        {
+                            int r = (((px >> 16) & 0xFF) * oa + 127) / 255;
+                            int gv = (((px >> 8) & 0xFF) * oa + 127) / 255;
+                            int b = ((px & 0xFF) * oa + 127) / 255;
+                            rowBuf[x] = (oa << 24) | (r << 16) | (gv << 8) | b;
+                        }
+                    }
+                    else
+                    {
+                        rowBuf[x] = unchecked((int)0xFF000000) | (px & 0x00FFFFFF);
+                    }
+                }
+                Marshal.Copy(rowBuf, 0, rowPtr, rw);
+            }
+        }
+
+        private static Size MeasureGdiSize(string text, Font physFont)
+        {
+            IntPtr dc = _activeDc;
+            if (dc == IntPtr.Zero) return Size.Empty;
+            IntPtr hFont = GetCachedHFont(physFont);
+            IntPtr oldFont = Native.SelectObject(dc, hFont);
+            Native.RECT r = new Native.RECT(0, 0, 4000, 200);
+            Native.DrawTextW(dc, text, text.Length, ref r, Native.DT_CALCRECT | Native.DT_SINGLELINE | Native.DT_NOPREFIX);
+            Native.SelectObject(dc, oldFont);
+            return new Size(Math.Max(0, r.Right - r.Left), Math.Max(0, r.Bottom - r.Top));
+        }
+
         private static bool CheckFontInstalled(string familyName)
         {
             try
@@ -444,43 +656,45 @@ namespace SpotifyVolumeKnob
         }
 
         /// <summary>
-        /// Creates a razor-sharp Windows 11 native font (Segoe UI Variable Text/Display,
-        /// falling back cleanly to Segoe UI on Windows 10) at an exact integer physical pixel size.
+        /// Creates a razor-sharp native Windows font (Segoe UI / Segoe UI Semibold)
+        /// rendered with Win32 GDI CLEARTYPE_NATURAL_QUALITY at exact integer pixel size.
         /// </summary>
         public static Font UiFont(float logicalPx, bool semibold, bool display, float scale)
         {
             int physPx = Math.Max(9, (int)Math.Round(logicalPx * scale));
-            string name;
-            if (display && HasSegoeVarDisplay)
-                name = semibold ? "Segoe UI Variable Display Semib" : "Segoe UI Variable Display";
-            else if (HasSegoeVar)
-                name = semibold ? "Segoe UI Variable Text Semibold" : "Segoe UI Variable Text";
-            else
-                name = semibold ? "Segoe UI Semibold" : "Segoe UI";
+            string name = semibold ? "Segoe UI Semibold" : "Segoe UI";
+            return new Font(name, physPx, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
 
-            try
-            {
-                Font f = new Font(name, physPx, FontStyle.Regular, GraphicsUnit.Pixel);
-                if (string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase)) return f;
-                f.Dispose();
-            }
-            catch { }
-
-            return new Font(semibold ? "Segoe UI Semibold" : "Segoe UI", physPx, FontStyle.Regular, GraphicsUnit.Pixel);
+        public static Font UiFontBold(float logicalPx, float scale)
+        {
+            int physPx = Math.Max(9, (int)Math.Round(logicalPx * scale));
+            return new Font("Segoe UI", physPx, FontStyle.Bold, GraphicsUnit.Pixel);
         }
 
         /// <summary>
-        /// Renders pixel-grid-snapped ClearType text directly in physical coordinates
-        /// (works cleanly with A=255 opaque pixels inside our blurred glass card!).
+        /// Renders pixel-grid-snapped Win32 GDI ClearType text directly onto the active
+        /// LayeredSurface DIB (preserving exact pixel alpha and blending semi-transparent
+        /// text cleanly over the real blurred backdrop). Falls back to GDI+ on non-surface bitmaps.
         /// </summary>
         public static void DrawCrispText(Graphics g, string text, Font physFont, Color color, float lx, float ly, float scale)
         {
-            if (string.IsNullOrEmpty(text) || color.A <= 2) return;
+            if (string.IsNullOrEmpty(text) || color.A <= 4) return;
             GraphicsState st = g.Save();
             g.ResetTransform();
-            g.TextRenderingHint = (color.A >= 220) ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAliasGridFit;
             float px = (float)Math.Round(lx * scale);
             float py = (float)Math.Round(ly * scale);
+
+            if (_activeDc != IntPtr.Zero && _activeBits != IntPtr.Zero)
+            {
+                Size sz = MeasureGdiSize(text, physFont);
+                RectangleF pr = new RectangleF(px, py, sz.Width + 4f, Math.Max(sz.Height + 2f, physFont.Size + 4f));
+                DrawGdiTextOnActiveSurface(g, text, physFont, color, pr, Native.DT_LEFT | Native.DT_SINGLELINE | Native.DT_NOPREFIX | Native.DT_NOCLIP, false);
+                g.Restore(st);
+                return;
+            }
+
+            g.TextRenderingHint = (color.A >= 220) ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAliasGridFit;
             using (SolidBrush br = new SolidBrush(color))
             {
                 g.DrawString(text, physFont, br, px, py, StringFormat.GenericTypographic);
@@ -490,15 +704,36 @@ namespace SpotifyVolumeKnob
 
         public static void DrawCrispText(Graphics g, string text, Font physFont, Color color, RectangleF logicalRect, float scale, StringFormat sf)
         {
-            if (string.IsNullOrEmpty(text) || color.A <= 2) return;
+            if (string.IsNullOrEmpty(text) || color.A <= 4) return;
             GraphicsState st = g.Save();
             g.ResetTransform();
-            g.TextRenderingHint = (color.A >= 220) ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAliasGridFit;
             RectangleF pr = new RectangleF(
                 (float)Math.Round(logicalRect.X * scale),
                 (float)Math.Round(logicalRect.Y * scale),
                 (float)Math.Round(logicalRect.Width * scale),
                 (float)Math.Round(logicalRect.Height * scale));
+
+            if (_activeDc != IntPtr.Zero && _activeBits != IntPtr.Zero)
+            {
+                uint fmt = Native.DT_SINGLELINE | Native.DT_NOPREFIX;
+                if (sf != null)
+                {
+                    if (sf.Alignment == StringAlignment.Center) fmt |= Native.DT_CENTER;
+                    else if (sf.Alignment == StringAlignment.Far) fmt |= Native.DT_RIGHT;
+                    else fmt |= Native.DT_LEFT;
+
+                    if (sf.LineAlignment == StringAlignment.Center) fmt |= Native.DT_VCENTER;
+                    else if (sf.LineAlignment == StringAlignment.Far) fmt |= Native.DT_BOTTOM;
+
+                    if (sf.Trimming == StringTrimming.EllipsisCharacter || sf.Trimming == StringTrimming.EllipsisWord)
+                        fmt |= Native.DT_END_ELLIPSIS;
+                }
+                DrawGdiTextOnActiveSurface(g, text, physFont, color, pr, fmt, true);
+                g.Restore(st);
+                return;
+            }
+
+            g.TextRenderingHint = (color.A >= 220) ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAliasGridFit;
             using (SolidBrush br = new SolidBrush(color))
             {
                 g.DrawString(text, physFont, br, pr, sf);
@@ -509,11 +744,16 @@ namespace SpotifyVolumeKnob
         public static float MeasureCrispWidth(Graphics g, string text, Font physFont, float scale)
         {
             if (string.IsNullOrEmpty(text)) return 0f;
+            if (_activeDc != IntPtr.Zero)
+            {
+                Size sz = MeasureGdiSize(text, physFont);
+                return sz.Width / Math.Max(0.1f, scale);
+            }
             GraphicsState st = g.Save();
             g.ResetTransform();
-            SizeF sz = g.MeasureString(text, physFont, 4000, StringFormat.GenericTypographic);
+            SizeF gsz = g.MeasureString(text, physFont, 4000, StringFormat.GenericTypographic);
             g.Restore(st);
-            return sz.Width / Math.Max(0.1f, scale);
+            return gsz.Width / Math.Max(0.1f, scale);
         }
 
         public static Color FromHsv(float hueDeg, float sat, float val)
@@ -942,6 +1182,9 @@ namespace SpotifyVolumeKnob
                         g.PixelOffsetMode = PixelOffsetMode.Half;
                         g.DrawImage(midSingle, new Rectangle(0, 0, sw, sh), 0, 0, mw, mh, GraphicsUnit.Pixel, _attrColor);
                     }
+
+                    // Ensure byte 3 (alpha) is strictly 255 so tinted glass + GDI ClearType always stay valid PArgb
+                    ForceOpaqueAlpha(_smallSingle);
                 }
 
                 _singleScreenBounds = r;
@@ -950,6 +1193,33 @@ namespace SpotifyVolumeKnob
             catch
             {
                 return false;
+            }
+        }
+
+        private static void ForceOpaqueAlpha(Bitmap bmp)
+        {
+            int w = bmp.Width;
+            int h = bmp.Height;
+            BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+            try
+            {
+                int bytes = Math.Abs(bd.Stride) * h;
+                byte[] buf = new byte[bytes];
+                Marshal.Copy(bd.Scan0, buf, 0, bytes);
+                int stride = Math.Abs(bd.Stride);
+                for (int y = 0; y < h; y++)
+                {
+                    int row = y * stride;
+                    for (int x = 0; x < w; x++)
+                    {
+                        buf[row + x * 4 + 3] = 255;
+                    }
+                }
+                Marshal.Copy(buf, 0, bd.Scan0, bytes);
+            }
+            finally
+            {
+                bmp.UnlockBits(bd);
             }
         }
 
@@ -1070,7 +1340,7 @@ namespace SpotifyVolumeKnob
 
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
-                g.DrawImage(_smallSingle, destRect, new RectangleF(sx, sy, sw, sh), GraphicsUnit.Pixel);
+                g.DrawImage(_smallSingle, Rectangle.Round(destRect), sx, sy, sw, sh, GraphicsUnit.Pixel, _attrTile);
                 g.InterpolationMode = InterpolationMode.Bilinear;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 return true;
@@ -1102,7 +1372,7 @@ namespace SpotifyVolumeKnob
 
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = PixelOffsetMode.Half;
-            g.DrawImage(_blurredAtlas, destRect, new RectangleF(sx, sy, sw, sh), GraphicsUnit.Pixel);
+            g.DrawImage(_blurredAtlas, Rectangle.Round(destRect), sx, sy, sw, sh, GraphicsUnit.Pixel, _attrTile);
             g.InterpolationMode = InterpolationMode.Bilinear;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         }
@@ -1138,13 +1408,16 @@ namespace SpotifyVolumeKnob
                 GraphicsState st = g.Save();
                 g.SetClip(path);
 
-                bool drew = (bd != null) && bd.DrawForScreenRect(g, r, screenRect, preferAtlas);
-                if (!drew)
+                // Opaque dark foundation guarantees A=255 everywhere inside the glass card
+                // so Win32 GDI ClearType and UpdateLayeredWindow always remain valid PArgb!
+                using (SolidBrush baseBrush = new SolidBrush(Color.FromArgb(255, 20, 22, 26)))
                 {
-                    using (SolidBrush fb = new SolidBrush(Color.FromArgb(255, 24, 25, 29)))
-                    {
-                        g.FillRectangle(fb, r);
-                    }
+                    g.FillRectangle(baseBrush, r);
+                }
+
+                if (bd != null)
+                {
+                    bd.DrawForScreenRect(g, r, screenRect, preferAtlas);
                 }
 
                 // Clean, calm neutral dark glass tint (keeps background 100% opaque A=255 for crisp ClearType!)

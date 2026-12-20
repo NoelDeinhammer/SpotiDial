@@ -49,6 +49,7 @@ namespace SpotifyVolumeKnob
         public bool CustomPresetsEnabled { get; set; }
         public int[] PresetPercents { get; set; }
         public bool ShowOsd { get; set; }
+        public bool AlwaysShowOverlay { get; set; }
         public bool ShowTrackInfo { get; set; }
         public bool ShowOnTrackChange { get; set; }
         public OverlayIconMode IconMode { get; set; }
@@ -58,6 +59,7 @@ namespace SpotifyVolumeKnob
         public Color Accent { get; set; }
         public int OsdScalePercent { get; set; }
         public int AutoHideMs { get; set; }
+        public int AudioSensitivityPercent { get; set; }
         public string Language { get; set; }
         public bool HasCustomPosition { get; set; }
         public int CardX { get; set; }
@@ -76,6 +78,7 @@ namespace SpotifyVolumeKnob
             CustomPresetsEnabled = false;
             PresetPercents = new int[] { 25, 50, 75, 100 };
             ShowOsd = true;
+            AlwaysShowOverlay = false;
             ShowTrackInfo = true;
             ShowOnTrackChange = true;
             IconMode = OverlayIconMode.AlbumCover;
@@ -85,6 +88,7 @@ namespace SpotifyVolumeKnob
             Accent = DefaultAccent;
             OsdScalePercent = 100;
             AutoHideMs = 1600;
+            AudioSensitivityPercent = 150;
             Language = Lang.DetectDefault();
             HasCustomPosition = false;
             CardX = 0;
@@ -320,6 +324,9 @@ namespace SpotifyVolumeKnob
                         case "showosd":
                             if (bool.TryParse(val, out bv)) s.ShowOsd = bv;
                             break;
+                        case "alwaysshowoverlay":
+                            if (bool.TryParse(val, out bv)) s.AlwaysShowOverlay = bv;
+                            break;
                         case "showtrackinfo":
                             if (bool.TryParse(val, out bv)) s.ShowTrackInfo = bv;
                             break;
@@ -359,6 +366,9 @@ namespace SpotifyVolumeKnob
                             break;
                         case "autohidems":
                             if (int.TryParse(val, out iv) && iv >= 300 && iv <= 10000) s.AutoHideMs = iv;
+                            break;
+                        case "audiosensitivity":
+                            if (int.TryParse(val, out iv) && iv >= 50 && iv <= 300) s.AudioSensitivityPercent = iv;
                             break;
                         case "language":
                             s.Language = val == "de" ? "de" : "en";
@@ -427,6 +437,7 @@ namespace SpotifyVolumeKnob
             int[] pv = (PresetPercents != null && PresetPercents.Length >= 4) ? PresetPercents : new int[] { 25, 50, 75, 100 };
             sb.AppendLine("PresetValues=" + pv[0] + "," + pv[1] + "," + pv[2] + "," + pv[3]);
             sb.AppendLine("ShowOsd=" + ShowOsd.ToString());
+            sb.AppendLine("AlwaysShowOverlay=" + AlwaysShowOverlay.ToString());
             sb.AppendLine("ShowTrackInfo=" + ShowTrackInfo.ToString());
             sb.AppendLine("ShowOnTrackChange=" + ShowOnTrackChange.ToString());
             sb.AppendLine("IconMode=" + IconMode.ToString());
@@ -436,6 +447,7 @@ namespace SpotifyVolumeKnob
             sb.AppendLine("Accent=" + (Accent.ToArgb() & 0xFFFFFF).ToString("X6"));
             sb.AppendLine("OsdScale=" + OsdScalePercent.ToString());
             sb.AppendLine("AutoHideMs=" + AutoHideMs.ToString());
+            sb.AppendLine("AudioSensitivity=" + AudioSensitivityPercent.ToString());
             sb.AppendLine("Language=" + Language);
             sb.AppendLine("HasCustomPosition=" + HasCustomPosition.ToString());
             sb.AppendLine("CardX=" + CardX.ToString());

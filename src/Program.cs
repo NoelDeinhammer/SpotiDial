@@ -122,11 +122,14 @@ namespace SpotifyVolumeKnob
 
             _sharedBackdrop = new BackdropCapture(1.32f);
             _osd = new VolumeOsdForm(_dpi, _sharedBackdrop);
-            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode);
+            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode, _settings.AlwaysShowOverlay, _settings.AudioSensitivityPercent);
             _osd.LoadSavedPosition(_settings.HasCustomPosition, _settings.CardX, _settings.CardY);
             _osd.PositionCommitted += OnOverlayPositionCommitted;
             _osd.HiddenIdle += OnWindowHiddenIdle;
             _osd.MediaActionClicked += OnOverlayMediaClicked;
+            _osd.VolumeDragChanged += OnOverlayVolumeDragChanged;
+            _osd.VolumeDragCommitted += OnOverlayVolumeDragCommitted;
+            _osd.SeekRequested += OnOverlaySeekRequested;
 
             _albumArt = new AlbumArtProvider(_uiInvoker);
             _albumArt.ArtLoaded += OnAlbumArtLoaded;
@@ -196,6 +199,11 @@ namespace SpotifyVolumeKnob
 
             _updater.StartSchedule(!justUpdated);
 
+            if (_settings.ShowOsd && _settings.AlwaysShowOverlay)
+            {
+                _osd.EnsureAlwaysVisible();
+            }
+
             _startupTrimTimer = new System.Windows.Forms.Timer();
             _startupTrimTimer.Interval = 2200;
             _startupTrimTimer.Tick += delegate
@@ -227,6 +235,50 @@ namespace SpotifyVolumeKnob
             else if (action == ActionKind.PrevTrack) _trackMonitor.HintDirection(-1);
             MediaController.Send(action);
             _trackMonitor.TriggerQuickRefresh();
+        }
+
+        private void OnOverlayVolumeDragChanged(float level)
+        {
+            _fader.Cancel();
+            SpotifyAudioState prev;
+            SpotifyAudioState st = SpotifyAudioController.SetVolume(level, out prev);
+            if (_settingsForm != null && !_settingsForm.IsDisposed && st.Found)
+            {
+                _settingsForm.UpdateLiveVolume(st);
+            }
+            if (ShouldResumeFromZero(_settings.PauseAtZero, prev, st))
+            {
+                MediaController.ResumeIfPaused(!_trackMonitor.Current.IsPlaying, delegate
+                {
+                    try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                });
+            }
+        }
+
+        private void OnOverlayVolumeDragCommitted(float level)
+        {
+            _fader.Cancel();
+            SpotifyAudioState prev;
+            SpotifyAudioState st = SpotifyAudioController.SetVolume(level, out prev);
+            if (_settingsForm != null && !_settingsForm.IsDisposed && st.Found)
+            {
+                _settingsForm.UpdateLiveVolume(st);
+            }
+            if (_settings.PauseAtZero && st.Found && st.Volume <= 0.005f)
+            {
+                MediaController.PauseIfPlaying(_trackMonitor.Current.IsPlaying, delegate
+                {
+                    try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+                });
+            }
+        }
+
+        private void OnOverlaySeekRequested(double targetSec)
+        {
+            MediaController.SeekAsync(targetSec, delegate
+            {
+                try { _uiInvoker.BeginInvoke(new Action(_trackMonitor.TriggerQuickRefresh)); } catch { }
+            });
         }
 
         private void OnOverlayPositionCommitted(int x, int y)
@@ -541,7 +593,9 @@ namespace SpotifyVolumeKnob
         {
             Lang.Current = _settings.Language;
             _input.Configure(_settings.Bindings, _settings.MainHold, _settings.MouseWheelEnabled);
-            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode);
+            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode, _settings.AlwaysShowOverlay, _settings.AudioSensitivityPercent);
+            if (_settings.ShowOsd && _settings.AlwaysShowOverlay) _osd.EnsureAlwaysVisible();
+            else if (!_settings.ShowOsd && _osd.IsOverlayVisible) _osd.HideImmediately();
             _osd.RefreshLanguage();
             UpdateTrayAccent();
 
