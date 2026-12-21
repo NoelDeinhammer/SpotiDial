@@ -89,6 +89,9 @@ namespace SpotifyVolumeKnob
             Add("icon.vinyl.short", "Vinyl", "Vinyl");
             Add("icon.eq.short", "EQ", "EQ");
             Add("icon.wave.short", "Wave", "Welle");
+            Add("icon.cassette.short", "Cassette", "Kassette");
+            Add("icon.splitflap.short", "Split-Flap", "Split-Flap");
+            Add("icon.hifi.short", "Hi-Fi", "Hi-Fi");
             Add("color.cover.short", "Cover", "Cover");
             Add("color.fixed.short", "Fixed", "Fest");
 
@@ -123,6 +126,9 @@ namespace SpotifyVolumeKnob
             Add("icon.vinyl", "Turntable", "Plattenspieler");
             Add("icon.eq", "Spectrum EQ", "Spektrum-EQ");
             Add("icon.wave", "Waveform ribbon", "Wellenform");
+            Add("icon.cassette", "Cassette deck", "Kassettendeck");
+            Add("icon.splitflap", "Split-flap display", "Split-Flap-Anzeige");
+            Add("icon.hifi", "Hi-Fi receiver", "Hi-Fi-Receiver");
             Add("sec.colormode", "PILL COLOR", "PILLEN-FARBE");
             Add("color.cover", "Cover color", "Cover-Farbe");
             Add("color.fixed", "Fixed color", "Feste Farbe");
@@ -227,7 +233,7 @@ namespace SpotifyVolumeKnob
             Add("sec.osdcontrols", "PLAYBACK CONTROLS", "WIEDERGABE");
             Add("sec.osdprogress", "PROGRESS & TIME", "FORTSCHRITT");
             Add("opt.extracontrols", "Extra playback buttons", "Zusätzliche Buttons");
-            Add("opt.extracontrols.sub", "Show shuffle, repeat & like buttons in overlay", "Zufall, Wiederholen & Gefällt-mir im Overlay anzeigen");
+            Add("opt.extracontrols.sub", "Show shuffle / Smart Shuffle, repeat & like buttons in overlay", "Zufall / Smart Shuffle, Wiederholen & Gefällt-mir im Overlay anzeigen");
             Add("reveal.off", "Off", "Aus");
             Add("reveal.hover", "Hover", "Hover");
             Add("reveal.always", "Always", "Immer");
@@ -242,7 +248,11 @@ namespace SpotifyVolumeKnob
             Add("upd.err.short", "Update failed", "Update-Fehler");
             Add("upd.check", "Check for updates", "Nach Updates suchen");
             Add("upd.tray.update", "Update available (v{0}) — Install", "Update verfügbar (v{0}) — Installieren");
-            Add("upd.found", "Update v{0} available. Open settings to install.", "Update v{0} verfügbar. In den Einstellungen installieren.");
+            Add("upd.notify.title", "SpotiDial v{0} released", "SpotiDial v{0} ist da");
+            Add("upd.found", "New update v{0} is available — click to see what's new & install.", "Neues Update v{0} verfügbar — klicken für Neuheiten & Installation.");
+            Add("upd.ready", "Ready to install", "Bereit zur Installation");
+            Add("upd.installbtn", "Download & install v{0}", "v{0} laden & installieren");
+            Add("upd.clickhint", "One-click update", "Ein-Klick-Update");
             Add("upd.uptodate", "Already on the latest version (v{0}).", "Du nutzt bereits die neueste Version (v{0}).");
             Add("upd.checkfail", "Update check failed.", "Update-Suche fehlgeschlagen.");
             Add("upd.dlfail", "Download failed.", "Download fehlgeschlagen.");

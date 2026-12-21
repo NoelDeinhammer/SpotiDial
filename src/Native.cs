@@ -330,6 +330,16 @@ namespace SpotifyVolumeKnob
             SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
 
+        public static void SendKeyCombo(ushort mod1, ushort vk)
+        {
+            INPUT[] inputs = new INPUT[4];
+            inputs[0].type = INPUT_KEYBOARD; inputs[0].u.ki.wVk = mod1; inputs[0].u.ki.dwExtraInfo = Marker;
+            inputs[1].type = INPUT_KEYBOARD; inputs[1].u.ki.wVk = vk; inputs[1].u.ki.dwExtraInfo = Marker;
+            inputs[2].type = INPUT_KEYBOARD; inputs[2].u.ki.wVk = vk; inputs[2].u.ki.dwFlags = KEYEVENTF_KEYUP; inputs[2].u.ki.dwExtraInfo = Marker;
+            inputs[3].type = INPUT_KEYBOARD; inputs[3].u.ki.wVk = mod1; inputs[3].u.ki.dwFlags = KEYEVENTF_KEYUP; inputs[3].u.ki.dwExtraInfo = Marker;
+            SendInput(4, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
         public static void SendKeyCombo(ushort mod1, ushort mod2, ushort vk)
         {
             INPUT[] inputs = new INPUT[6];

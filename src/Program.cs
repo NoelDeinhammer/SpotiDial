@@ -129,10 +129,16 @@ namespace SpotifyVolumeKnob
             _fader = new VolumeFader();
 
             _updater = new AppUpdater(_uiInvoker);
+            _updater.SetLastNotifiedTag(_settings.LastNotifiedUpdateTag);
             _updater.StateChanged += RefreshTrayUi;
             _updater.UpdateFound += delegate(UpdateInfo info)
             {
-                _trayIcon.ShowBalloonTip(4000, Lang.T("app.title"), Lang.F("upd.found", info.VersionText), ToolTipIcon.Info);
+                if (!string.Equals(_settings.LastNotifiedUpdateTag, info.Tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    _settings.LastNotifiedUpdateTag = info.Tag ?? "";
+                    _settings.Save();
+                }
+                _trayIcon.ShowBalloonTip(7000, Lang.F("upd.notify.title", info.VersionText), Lang.F("upd.found", info.VersionText), ToolTipIcon.Info);
             };
             _updater.DownloadStarted += delegate(UpdateInfo info)
             {
@@ -178,6 +184,18 @@ namespace SpotifyVolumeKnob
                 if (e.Button == MouseButtons.Right) ShowTrayMenu();
             };
             _trayIcon.DoubleClick += delegate { OpenSettingsWindow(); };
+            _trayIcon.BalloonTipClicked += delegate
+            {
+                if (_updater != null && _updater.Available != null)
+                {
+                    EnsureSettingsForm();
+                    _settingsForm.ShowWhatsNewTab(_updater.Available);
+                }
+                else
+                {
+                    OpenSettingsWindow();
+                }
+            };
             _trayIcon.Visible = true;
             RefreshTrayUi();
 

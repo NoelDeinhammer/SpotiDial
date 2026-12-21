@@ -109,11 +109,20 @@ namespace SpotifyVolumeKnob
             };
 
             _hourlyTimer = new System.Windows.Forms.Timer();
-            _hourlyTimer.Interval = 3600000; // 1 hour
+            _hourlyTimer.Interval = 300000; // 5 minutes (lightweight manifest check, no GitHub API rate limit)
             _hourlyTimer.Tick += delegate
             {
                 CheckNow(false);
             };
+        }
+
+        public void SetLastNotifiedTag(string tag)
+        {
+            if (!string.IsNullOrEmpty(tag))
+            {
+                _lastNotifiedTag = tag.Trim();
+                _notifiedBalloonForCurrentVersion = true;
+            }
         }
 
         internal void ConfigureForTest(string apiUrl, string manifestUrl, Version currentVersionOverride)
@@ -217,10 +226,44 @@ namespace SpotifyVolumeKnob
             try
             {
                 EnsureTls12();
-                UpdateInfo remote = FetchFromReleasesApi();
-                if (remote == null)
+                UpdateInfo remote = null;
+                if (manual)
                 {
-                    remote = FetchFromManifest();
+                    remote = FetchFromReleasesApi();
+                    if (remote == null) remote = FetchFromManifest(true);
+                }
+                else
+                {
+                    // Background 5-minute poll: read tiny 269-byte version.json first (no 60/hr GitHub API rate limit),
+                    // and only query GitHub Releases API when a newer version is actually out so we pull full release notes!
+                    UpdateInfo manifest = FetchFromManifest(true);
+                    if (manifest != null && manifest.Version != null)
+                    {
+                        if (manifest.Version > ActiveCurrentVersion)
+                        {
+                            UpdateInfo api = FetchFromReleasesApi();
+                            if (api != null && api.Version != null && api.Version >= manifest.Version)
+                            {
+                                if (string.IsNullOrEmpty(api.ExpectedSha256) && !string.IsNullOrEmpty(manifest.ExpectedSha256) && api.Version == manifest.Version)
+                                {
+                                    api.ExpectedSha256 = manifest.ExpectedSha256;
+                                }
+                                remote = api;
+                            }
+                            else
+                            {
+                                remote = manifest;
+                            }
+                        }
+                        else
+                        {
+                            remote = manifest;
+                        }
+                    }
+                    else
+                    {
+                        remote = FetchFromReleasesApi();
+                    }
                 }
 
                 if (remote == null || remote.Version == null)
@@ -293,10 +336,16 @@ namespace SpotifyVolumeKnob
             return ParseGitHubReleaseJson(json, _allowLocalTestUrls);
         }
 
-        private UpdateInfo FetchFromManifest()
+        private UpdateInfo FetchFromManifest(bool bustCache)
         {
             if (string.IsNullOrEmpty(_manifestUrl)) return null;
-            string json = HttpGetString(_manifestUrl, 8000);
+            string url = _manifestUrl;
+            if (bustCache && !_allowLocalTestUrls)
+            {
+                long minuteBucket = DateTime.UtcNow.Ticks / (TimeSpan.TicksPerSecond * 60L);
+                url = url + (url.IndexOf('?') >= 0 ? "&t=" : "?t=") + minuteBucket.ToString();
+            }
+            string json = HttpGetString(url, 8000);
             if (string.IsNullOrEmpty(json)) return null;
             return ParseManifestJson(json, _allowLocalTestUrls);
         }
