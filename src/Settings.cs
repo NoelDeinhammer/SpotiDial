@@ -69,6 +69,8 @@ namespace SpotifyVolumeKnob
         public int[] PresetPercents { get; set; }
         public bool ShowOsd { get; set; }
         public bool AlwaysShowOverlay { get; set; }
+        public bool ClickThroughOverlay { get; set; }
+        public bool ClickThroughAllowControls { get; set; }
         public bool ShowTrackInfo { get; set; }
         public bool ShowOnTrackChange { get; set; }
         public OverlayIconMode IconMode { get; set; }
@@ -103,6 +105,8 @@ namespace SpotifyVolumeKnob
             PresetPercents = new int[] { 25, 50, 75, 100 };
             ShowOsd = true;
             AlwaysShowOverlay = false;
+            ClickThroughOverlay = false;
+            ClickThroughAllowControls = false;
             ShowTrackInfo = true;
             ShowOnTrackChange = true;
             IconMode = OverlayIconMode.AlbumCover;
@@ -346,6 +350,12 @@ namespace SpotifyVolumeKnob
                         case "alwaysshowoverlay":
                             if (bool.TryParse(val, out bv)) s.AlwaysShowOverlay = bv;
                             break;
+                        case "clickthroughoverlay":
+                            if (bool.TryParse(val, out bv)) s.ClickThroughOverlay = bv;
+                            break;
+                        case "clickthroughallowcontrols":
+                            if (bool.TryParse(val, out bv)) s.ClickThroughAllowControls = bv;
+                            break;
                         case "showtrackinfo":
                             if (bool.TryParse(val, out bv)) s.ShowTrackInfo = bv;
                             break;
@@ -478,6 +488,8 @@ namespace SpotifyVolumeKnob
             sb.AppendLine("PresetValues=" + pv[0] + "," + pv[1] + "," + pv[2] + "," + pv[3]);
             sb.AppendLine("ShowOsd=" + ShowOsd.ToString());
             sb.AppendLine("AlwaysShowOverlay=" + AlwaysShowOverlay.ToString());
+            sb.AppendLine("ClickThroughOverlay=" + ClickThroughOverlay.ToString());
+            sb.AppendLine("ClickThroughAllowControls=" + ClickThroughAllowControls.ToString());
             sb.AppendLine("ShowTrackInfo=" + ShowTrackInfo.ToString());
             sb.AppendLine("ShowOnTrackChange=" + ShowOnTrackChange.ToString());
             sb.AppendLine("IconMode=" + IconMode.ToString());

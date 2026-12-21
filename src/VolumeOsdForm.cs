@@ -20,6 +20,7 @@ namespace SpotifyVolumeKnob
     public sealed class VolumeOsdForm : Form
     {
         private const int WS_EX_LAYERED = 0x00080000;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_NOACTIVATE = 0x08000000;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_TOPMOST = 0x00000008;
@@ -50,6 +51,8 @@ namespace SpotifyVolumeKnob
         private IntPtr _dragClipRgn = IntPtr.Zero;
         private double _lastTickMs;
         private readonly System.Windows.Forms.Timer _backdropTimer;
+        private readonly System.Windows.Forms.Timer _clickThroughHitTimer;
+        private Point _lastCtMouseScreen = new Point(int.MinValue, int.MinValue);
         private bool _backdropRefreshBusy;
         private bool _refreshExcluded;
         private int _backdropReqGen;
@@ -66,6 +69,10 @@ namespace SpotifyVolumeKnob
         private Color _accentShown = AppSettings.DefaultAccent;
         private int _autoHideMs = 1600;
         private bool _alwaysShowOverlay;
+        private bool _clickThrough;
+        private bool _clickThroughAllowControls;
+        private bool _appliedClickThrough;
+        private bool IsSelectiveClickThrough { get { return _alwaysShowOverlay && _clickThrough && _clickThroughAllowControls && !_moveMode; } }
         private bool _showTrackInfo = true;
         private OverlayIconMode _iconMode = OverlayIconMode.AlbumCover;
         private OverlayRevealMode _ctrlMode = OverlayRevealMode.Hover;
@@ -322,6 +329,10 @@ namespace SpotifyVolumeKnob
             _backdropTimer.Interval = 30;
             _backdropTimer.Tick += OnBackdropTimerTick;
 
+            _clickThroughHitTimer = new System.Windows.Forms.Timer();
+            _clickThroughHitTimer.Interval = 30;
+            _clickThroughHitTimer.Tick += delegate { PollSelectiveClickThrough(false); };
+
             RebuildFonts();
 
             _currentW = TargetW;
@@ -337,6 +348,7 @@ namespace SpotifyVolumeKnob
             {
                 CreateParams cp = base.CreateParams;
                 cp.ExStyle |= WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+                if (_alwaysShowOverlay && _clickThrough && !_moveMode) cp.ExStyle |= WS_EX_TRANSPARENT;
                 return cp;
             }
         }
@@ -346,6 +358,107 @@ namespace SpotifyVolumeKnob
             base.OnHandleCreated(e);
             // Keep WDA_NONE so OBS, Discord screen share, and screenshots can capture the overlay!
             Native.TrySetCaptureExcluded(Handle, false);
+            _appliedClickThrough = false;
+            UpdateClickThroughStyle();
+        }
+
+        private void UpdateClickThroughStyle()
+        {
+            bool pureCt = _alwaysShowOverlay && _clickThrough && !_clickThroughAllowControls && !_moveMode;
+            bool selectiveCt = IsSelectiveClickThrough;
+
+            if (selectiveCt && _state != AnimState.Hidden)
+            {
+                _lastCtMouseScreen = new Point(int.MinValue, int.MinValue);
+                if (!_clickThroughHitTimer.Enabled) _clickThroughHitTimer.Start();
+                PollSelectiveClickThrough(true);
+                return;
+            }
+
+            if (_clickThroughHitTimer.Enabled) _clickThroughHitTimer.Stop();
+
+            if (pureCt)
+            {
+                _hovered = false;
+                _doneHovered = false;
+                _hoveredCtrl = -1;
+                _pressedCtrl = -1;
+                _hoveredZone = null;
+            }
+            if (!IsHandleCreated) return;
+            if (pureCt == _appliedClickThrough && Native.IsClickThrough(Handle) == pureCt) return;
+            _appliedClickThrough = pureCt;
+            Native.SetClickThrough(Handle, pureCt);
+        }
+
+        internal void PollSelectiveClickThroughAt(Point screenPt, bool force)
+        {
+            if (!IsSelectiveClickThrough || !IsHandleCreated || _state == AnimState.Hidden) return;
+            if (_dragMode != OverlayDragMode.None)
+            {
+                if (_appliedClickThrough || Native.IsClickThrough(Handle))
+                {
+                    _appliedClickThrough = false;
+                    Native.SetClickThrough(Handle, false);
+                }
+                return;
+            }
+
+            if (!force && screenPt == _lastCtMouseScreen) return;
+            _lastCtMouseScreen = screenPt;
+
+            Rectangle cardScreen = CurrentCardScreenRect();
+            Rectangle paddedCard = Rectangle.Inflate(cardScreen, 8, 8);
+            bool insideCard = paddedCard.Contains(screenPt);
+            bool overControl = false;
+
+            if (insideCard)
+            {
+                PointF pt = ToLogical(PointToClient(screenPt));
+                int ctrl = HitTestPlaybackButton(pt);
+                string zone = ctrl >= 0 ? "ctrl"
+                            : (HitTestSeekBar(pt) ? "seek"
+                            : (HitTestVolumeBar(pt) ? "volbar"
+                            : (HitTestDialRing(pt) ? "dial" : null)));
+                overControl = (zone != null);
+
+                bool stateDirty = false;
+                if (!_hovered)
+                {
+                    _hovered = true;
+                    if (_showExtraControls && _ctrlMode != OverlayRevealMode.Off) RequestExtrasPoll(false);
+                    stateDirty = true;
+                }
+                if (ctrl != _hoveredCtrl || zone != _hoveredZone)
+                {
+                    _hoveredCtrl = ctrl;
+                    _hoveredZone = zone;
+                    stateDirty = true;
+                }
+                if (stateDirty) WakeLoop();
+            }
+            else if (_hovered || _hoveredCtrl >= 0 || _hoveredZone != null)
+            {
+                _hovered = false;
+                _doneHovered = false;
+                _hoveredCtrl = -1;
+                _pressedCtrl = -1;
+                _hoveredZone = null;
+                _lastActivityMs = _clock.Elapsed.TotalMilliseconds;
+                WakeLoop();
+            }
+
+            bool wantCt = !overControl;
+            if (wantCt != _appliedClickThrough || Native.IsClickThrough(Handle) != wantCt)
+            {
+                _appliedClickThrough = wantCt;
+                Native.SetClickThrough(Handle, wantCt);
+            }
+        }
+
+        private void PollSelectiveClickThrough(bool force)
+        {
+            PollSelectiveClickThroughAt(Control.MousePosition, force);
         }
 
         private void RebuildFonts()
@@ -536,6 +649,16 @@ namespace SpotifyVolumeKnob
 
         public void ApplyAppearance(Color accent, int scalePercent, int autoHideMs, bool showTrackInfo, OverlayIconMode iconMode, bool useCoverColor, OverlayRevealMode controlsMode, OverlayRevealMode progressMode, bool alwaysShowOverlay, int audioSensitivityPercent, bool showExtraControls, int overlayOpacityPercent, OverlayBackgroundMode backgroundMode)
         {
+            ApplyAppearance(accent, scalePercent, autoHideMs, showTrackInfo, iconMode, useCoverColor, controlsMode, progressMode, alwaysShowOverlay, audioSensitivityPercent, showExtraControls, overlayOpacityPercent, backgroundMode, _clickThrough);
+        }
+
+        public void ApplyAppearance(Color accent, int scalePercent, int autoHideMs, bool showTrackInfo, OverlayIconMode iconMode, bool useCoverColor, OverlayRevealMode controlsMode, OverlayRevealMode progressMode, bool alwaysShowOverlay, int audioSensitivityPercent, bool showExtraControls, int overlayOpacityPercent, OverlayBackgroundMode backgroundMode, bool clickThrough)
+        {
+            ApplyAppearance(accent, scalePercent, autoHideMs, showTrackInfo, iconMode, useCoverColor, controlsMode, progressMode, alwaysShowOverlay, audioSensitivityPercent, showExtraControls, overlayOpacityPercent, backgroundMode, clickThrough, _clickThroughAllowControls);
+        }
+
+        public void ApplyAppearance(Color accent, int scalePercent, int autoHideMs, bool showTrackInfo, OverlayIconMode iconMode, bool useCoverColor, OverlayRevealMode controlsMode, OverlayRevealMode progressMode, bool alwaysShowOverlay, int audioSensitivityPercent, bool showExtraControls, int overlayOpacityPercent, OverlayBackgroundMode backgroundMode, bool clickThrough, bool clickThroughAllowControls)
+        {
             bool layoutChanged = (iconMode != _iconMode || controlsMode != _ctrlMode || progressMode != _progMode);
             bool bgChanged = (backgroundMode != _bgMode);
             bool opacityRevealed = (_overlayOpacityPct >= 100 && overlayOpacityPercent < 100);
@@ -546,6 +669,8 @@ namespace SpotifyVolumeKnob
             _scale = _userScale * _dpi;
             _autoHideMs = Math.Max(300, autoHideMs);
             _alwaysShowOverlay = alwaysShowOverlay;
+            _clickThrough = clickThrough;
+            _clickThroughAllowControls = clickThroughAllowControls;
             _audioSensitivityPct = Math.Max(50, Math.Min(300, audioSensitivityPercent));
             _audioMeter.Sensitivity = _audioSensitivityPct / 100f;
             _bgMode = backgroundMode;
@@ -557,6 +682,7 @@ namespace SpotifyVolumeKnob
             _showExtraControls = showExtraControls;
             _progMode = progressMode;
 
+            UpdateClickThroughStyle();
             RebuildFonts();
 
             if (layoutChanged)
@@ -632,6 +758,7 @@ namespace SpotifyVolumeKnob
             _audioMeter.SetActive(false);
             CancelPendingBackdropRefresh();
             _backdropTimer.Stop();
+            _clickThroughHitTimer.Stop();
             _pacer.Stop();
             Hide();
             ReleaseIdleResources();
@@ -1054,6 +1181,7 @@ namespace SpotifyVolumeKnob
         public void EnterMoveMode()
         {
             _moveMode = true;
+            UpdateClickThroughStyle();
             _isPreviewTrack = false;
             _found = true;
             _icon = OsdIcon.Volume;
@@ -1070,6 +1198,7 @@ namespace SpotifyVolumeKnob
             _moveMode = false;
             _doneHovered = false;
             _lastActivityMs = _clock.Elapsed.TotalMilliseconds;
+            UpdateClickThroughStyle();
             RenderLayered();
         }
 
@@ -1106,12 +1235,14 @@ namespace SpotifyVolumeKnob
 
                 if (!Visible) Show();
                 UpdateBackdropTimerState();
+                UpdateClickThroughStyle();
             }
             else if (_state == AnimState.Hiding)
             {
                 _state = AnimState.Showing;
                 _stateStartMs = now - _opacity * 190.0;
                 UpdateBackdropTimerState();
+                UpdateClickThroughStyle();
             }
 
             if (!_pacer.IsRunning)
@@ -1663,6 +1794,7 @@ namespace SpotifyVolumeKnob
                         _audioMeter.SetActive(false);
                         CancelPendingBackdropRefresh();
                         _backdropTimer.Stop();
+                        _clickThroughHitTimer.Stop();
                         _pacer.Stop();
                         Hide();
                         ReleaseIdleResources();
@@ -1815,8 +1947,8 @@ namespace SpotifyVolumeKnob
                 active = true;
             }
 
-            // Subtle whole-overlay hover lift / drag press
-            float hsTgt = _dragging ? 0.986f : ((_hovered && !_moveMode) ? 1.015f : 1f);
+            // Subtle whole-overlay hover lift / drag press (keep rock-steady in selective click-through!)
+            float hsTgt = _dragging ? 0.986f : ((_hovered && !_moveMode && !IsSelectiveClickThrough) ? 1.015f : 1f);
             if (StepSpring(ref _hoverScale, ref _hoverScaleVel, hsTgt, dt, 290f, 24f)) active = true;
 
             // Subtle album art hover zoom
@@ -1847,7 +1979,15 @@ namespace SpotifyVolumeKnob
             base.OnMouseLeave(e);
             if (!_dragging && _dragMode == OverlayDragMode.None)
             {
-                _hovered = false;
+                if (IsSelectiveClickThrough)
+                {
+                    Rectangle paddedCard = Rectangle.Inflate(CurrentCardScreenRect(), 8, 8);
+                    _hovered = paddedCard.Contains(Control.MousePosition);
+                }
+                else
+                {
+                    _hovered = false;
+                }
                 _doneHovered = false;
                 _hoveredCtrl = -1;
                 _pressedCtrl = -1;
@@ -2060,7 +2200,7 @@ namespace SpotifyVolumeKnob
                 return;
             }
 
-            if (HitTestInteractive(p))
+            if (!IsSelectiveClickThrough && HitTestInteractive(p))
             {
                 _dragging = true;
                 _dragMode = OverlayDragMode.MoveWindow;
@@ -2276,6 +2416,7 @@ namespace SpotifyVolumeKnob
                 }
                 WakeLoop();
                 RenderLayered();
+                if (IsSelectiveClickThrough) PollSelectiveClickThrough(true);
                 return;
             }
 
@@ -2289,6 +2430,7 @@ namespace SpotifyVolumeKnob
                 if (commit != null) commit(finalVol);
                 WakeLoop();
                 RenderLayered();
+                if (IsSelectiveClickThrough) PollSelectiveClickThrough(true);
                 return;
             }
 
@@ -5769,6 +5911,7 @@ namespace SpotifyVolumeKnob
             {
                 CancelPendingBackdropRefresh();
                 if (_backdropTimer != null) { _backdropTimer.Stop(); _backdropTimer.Dispose(); }
+                if (_clickThroughHitTimer != null) { _clickThroughHitTimer.Stop(); _clickThroughHitTimer.Dispose(); }
                 _pacer.Dispose();
                 _dragCache.Dispose();
                 for (int i = 0; i < _shadowBuf.Length; i++)

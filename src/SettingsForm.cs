@@ -142,6 +142,10 @@ namespace SpotifyVolumeKnob
         private ToggleAnim _togCustomPresets;
         private ToggleAnim _togOsd;
         private ToggleAnim _togAlwaysShow;
+        private ToggleAnim _togClickThrough;
+        private ToggleAnim _togClickThroughCtrl;
+        private float _clickThroughReveal;
+        private float _clickThroughCtrlReveal;
         private ToggleAnim _togTrack;
         private ToggleAnim _togTrackPop;
         private ToggleAnim _togExtraControls;
@@ -275,6 +279,10 @@ namespace SpotifyVolumeKnob
             _togCustomPresets = ToggleAnim.Initial(settings.CustomPresetsEnabled);
             _togOsd = ToggleAnim.Initial(settings.ShowOsd);
             _togAlwaysShow = ToggleAnim.Initial(settings.AlwaysShowOverlay);
+            _togClickThrough = ToggleAnim.Initial(settings.ClickThroughOverlay);
+            _togClickThroughCtrl = ToggleAnim.Initial(settings.ClickThroughAllowControls);
+            _clickThroughReveal = settings.AlwaysShowOverlay ? 1f : 0f;
+            _clickThroughCtrlReveal = (settings.AlwaysShowOverlay && settings.ClickThroughOverlay) ? 1f : 0f;
             _togTrack = ToggleAnim.Initial(settings.ShowTrackInfo);
             _togTrackPop = ToggleAnim.Initial(settings.ShowOnTrackChange);
             _togExtraControls = ToggleAnim.Initial(settings.ShowExtraControls);
@@ -912,6 +920,22 @@ namespace SpotifyVolumeKnob
             if (StepToggleAnim(ref _togCustomPresets, _settings.CustomPresetsEnabled, dt)) stillAnimating = true;
             if (StepToggleAnim(ref _togOsd, _settings.ShowOsd, dt)) stillAnimating = true;
             if (StepToggleAnim(ref _togAlwaysShow, _settings.AlwaysShowOverlay, dt)) stillAnimating = true;
+            if (StepToggleAnim(ref _togClickThrough, _settings.ClickThroughOverlay, dt)) stillAnimating = true;
+            if (StepToggleAnim(ref _togClickThroughCtrl, _settings.ClickThroughAllowControls, dt)) stillAnimating = true;
+            float ctTgt = _settings.AlwaysShowOverlay ? 1f : 0f;
+            if (Math.Abs(_clickThroughReveal - ctTgt) > 0.002f)
+            {
+                _clickThroughReveal = Gfx.Approach(_clickThroughReveal, ctTgt, dt, 16f);
+                stillAnimating = true;
+            }
+            else _clickThroughReveal = ctTgt;
+            float ctCtrlTgt = (_settings.AlwaysShowOverlay && _settings.ClickThroughOverlay) ? 1f : 0f;
+            if (Math.Abs(_clickThroughCtrlReveal - ctCtrlTgt) > 0.002f)
+            {
+                _clickThroughCtrlReveal = Gfx.Approach(_clickThroughCtrlReveal, ctCtrlTgt, dt, 16f);
+                stillAnimating = true;
+            }
+            else _clickThroughCtrlReveal = ctCtrlTgt;
             if (StepToggleAnim(ref _togTrack, _settings.ShowTrackInfo, dt)) stillAnimating = true;
             if (StepToggleAnim(ref _togTrackPop, _settings.ShowOnTrackChange, dt)) stillAnimating = true;
             if (StepToggleAnim(ref _togExtraControls, _settings.ShowExtraControls, dt)) stillAnimating = true;
@@ -1685,6 +1709,8 @@ namespace SpotifyVolumeKnob
             if (id == "tog:pausezero") { _settings.PauseAtZero = !_settings.PauseAtZero; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "tog:osd") { _settings.ShowOsd = !_settings.ShowOsd; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "tog:alwaysshow") { _settings.AlwaysShowOverlay = !_settings.AlwaysShowOverlay; _settings.Save(); NotifyChanged(); StartLoop(); return; }
+            if (id == "tog:clickthrough" && _settings.AlwaysShowOverlay) { _settings.ClickThroughOverlay = !_settings.ClickThroughOverlay; _settings.Save(); NotifyChanged(); StartLoop(); return; }
+            if (id == "tog:clickthroughctrl" && _settings.AlwaysShowOverlay && _settings.ClickThroughOverlay) { _settings.ClickThroughAllowControls = !_settings.ClickThroughAllowControls; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "tog:track") { _settings.ShowTrackInfo = !_settings.ShowTrackInfo; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
             if (id == "tog:trackpop") { _settings.ShowOnTrackChange = !_settings.ShowOnTrackChange; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "tog:extracontrols") { _settings.ShowExtraControls = !_settings.ShowExtraControls; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
@@ -2462,27 +2488,92 @@ namespace SpotifyVolumeKnob
 
         private void DrawOverlayTab(Graphics g, RectangleF body, float a)
         {
-            float gap = 10f;
+            float gap = 9f;
             float y = body.Y;
 
-            // DISPLAY — four clean single-line toggle rows (descriptions in "?" hover tooltips)
-            RectangleF cDisp = new RectangleF(body.X, y, body.Width, HdrH + 4f + 4f * 40f + 4f);
+            // DISPLAY — clean single-line toggle rows (+ animated Click-through & Interactive Controls nested sub-rows)
+            float rowH = 37f;
+            float ctEased = Gfx.EaseOutCubic(_clickThroughReveal);
+            float ctCtrlEased = Gfx.EaseOutCubic(_clickThroughCtrlReveal);
+            float ctExtraH = 35f * ctEased;
+            float ctCtrlExtraH = 35f * ctCtrlEased;
+            RectangleF cDisp = new RectangleF(body.X, y, body.Width, HdrH + 3f + 4f * rowH + ctExtraH + ctCtrlExtraH + 3f);
             LiquidGlass.DrawBentoCard(g, cDisp, 10f, a);
             DrawCardHeader(g, cDisp, Lang.T("sec.display"), a);
-            string[] tIds = new string[] { "tog:osd", "tog:alwaysshow", "tog:track", "tog:trackpop" };
-            string[] tTitle = new string[] { Lang.T("opt.osd"), Lang.T("opt.alwaysshow"), Lang.T("opt.track"), Lang.T("opt.trackpop") };
-            string[] tSub = new string[] { Lang.T("opt.osd.sub"), Lang.T("opt.alwaysshow.sub"), Lang.T("opt.track.sub"), Lang.T("opt.trackpop.sub") };
-            ToggleAnim[] tAnims = new ToggleAnim[] { _togOsd, _togAlwaysShow, _togTrack, _togTrackPop };
-            for (int i = 0; i < 4; i++)
+
+            float ry = cDisp.Y + HdrH + 3f;
+            DrawToggleRow(g, "tog:osd", cDisp.X + 16f, ry, cDisp.Width - 32f,
+                Lang.T("opt.osd"), Lang.T("opt.osd.sub"), _togOsd, a, rowH - 1f);
+
+            ry += rowH;
+            DrawDivider(g, cDisp.X + 16f, ry - 0.5f, cDisp.Width - 32f, a);
+            DrawToggleRow(g, "tog:alwaysshow", cDisp.X + 16f, ry, cDisp.Width - 32f,
+                Lang.T("opt.alwaysshow"), Lang.T("opt.alwaysshow.sub"), _togAlwaysShow, a, rowH - 1f);
+
+            ry += rowH;
+            if (ctExtraH > 1.5f)
             {
-                float ry = cDisp.Y + HdrH + 4f + i * 40f;
-                if (i > 0) DrawDivider(g, cDisp.X + 16f, ry - 0.5f, cDisp.Width - 32f, a);
-                DrawToggleRow(g, tIds[i], cDisp.X + 16f, ry, cDisp.Width - 32f, tTitle[i], tSub[i], tAnims[i], a, 39f);
+                GraphicsState ctClip = g.Save();
+                g.SetClip(new RectangleF(cDisp.X + 8f, ry, cDisp.Width - 16f, ctExtraH));
+
+                float subY = ry + (ctExtraH - 35f) * 0.5f;
+                float subAlpha = a * ctEased;
+                float stemX = cDisp.X + 22f;
+                float midY = subY + 17f;
+                Color stemCol = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 72, 74, 86), _accentShown, _togClickThrough.Pos * 0.65f), subAlpha * 0.85f);
+                using (Pen stemPen = new Pen(stemCol, 1.35f))
+                {
+                    stemPen.StartCap = LineCap.Round;
+                    stemPen.EndCap = LineCap.Round;
+                    stemPen.LineJoin = LineJoin.Round;
+                    g.DrawLine(stemPen, stemX, ry + 1f, stemX, midY);
+                    g.DrawLine(stemPen, stemX, midY, stemX + 8f, midY);
+                }
+                DrawToggleRow(g, "tog:clickthrough", cDisp.X + 34f, subY, cDisp.Width - 50f,
+                    Lang.T("opt.clickthrough"), Lang.T("opt.clickthrough.sub"), _togClickThrough, subAlpha, 34f);
+
+                g.Restore(ctClip);
             }
+
+            ry += ctExtraH;
+            if (ctCtrlExtraH > 1.5f)
+            {
+                GraphicsState ct2Clip = g.Save();
+                g.SetClip(new RectangleF(cDisp.X + 8f, ry, cDisp.Width - 16f, ctCtrlExtraH));
+
+                float sub2Y = ry + (ctCtrlExtraH - 35f) * 0.5f;
+                float sub2Alpha = a * ctCtrlEased;
+                float stem2X = cDisp.X + 38f;
+                float mid2Y = sub2Y + 17f;
+                Color stem2Col = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 72, 74, 86), _accentShown, _togClickThroughCtrl.Pos * 0.65f), sub2Alpha * 0.85f);
+                using (Pen stem2Pen = new Pen(stem2Col, 1.35f))
+                {
+                    stem2Pen.StartCap = LineCap.Round;
+                    stem2Pen.EndCap = LineCap.Round;
+                    stem2Pen.LineJoin = LineJoin.Round;
+                    g.DrawLine(stem2Pen, stem2X, ry + 1f, stem2X, mid2Y);
+                    g.DrawLine(stem2Pen, stem2X, mid2Y, stem2X + 8f, mid2Y);
+                }
+                DrawToggleRow(g, "tog:clickthroughctrl", cDisp.X + 50f, sub2Y, cDisp.Width - 66f,
+                    Lang.T("opt.clickthrough.ctrl"), Lang.T("opt.clickthrough.ctrl.sub"), _togClickThroughCtrl, sub2Alpha, 34f);
+
+                g.Restore(ct2Clip);
+            }
+
+            ry += ctCtrlExtraH;
+            DrawDivider(g, cDisp.X + 16f, ry - 0.5f, cDisp.Width - 32f, a);
+            DrawToggleRow(g, "tog:track", cDisp.X + 16f, ry, cDisp.Width - 32f,
+                Lang.T("opt.track"), Lang.T("opt.track.sub"), _togTrack, a, rowH - 1f);
+
+            ry += rowH;
+            DrawDivider(g, cDisp.X + 16f, ry - 0.5f, cDisp.Width - 32f, a);
+            DrawToggleRow(g, "tog:trackpop", cDisp.X + 16f, ry, cDisp.Width - 32f,
+                Lang.T("opt.trackpop"), Lang.T("opt.trackpop.sub"), _togTrackPop, a, rowH - 1f);
+
             y = cDisp.Bottom + gap;
 
             // PLAYBACK CONTROLS | PROGRESS & TIME + Extra buttons toggle
-            RectangleF cRev = new RectangleF(body.X, y, body.Width, HdrH + 12f + 32f + 12f + 40f + 4f);
+            RectangleF cRev = new RectangleF(body.X, y, body.Width, HdrH + 10f + 32f + 10f + 37f + 3f);
             LiquidGlass.DrawBentoCard(g, cRev, 10f, a);
             float halfW = (cRev.Width - 32f - 16f) * 0.5f;
             float x1 = cRev.X + 16f;
@@ -2490,22 +2581,22 @@ namespace SpotifyVolumeKnob
             DrawHeaderTitle(g, x1, cRev.Y + 11f, Lang.T("sec.osdcontrols"), a);
             DrawHeaderTitle(g, x2, cRev.Y + 11f, Lang.T("sec.osdprogress"), a);
             DrawHeaderRule(g, cRev, a);
-            DrawRevealModeGroup(g, "ctrlmode:", x1, cRev.Y + HdrH + 12f, halfW, _settings.PlaybackControlsMode, a);
-            DrawRevealModeGroup(g, "progmode:", x2, cRev.Y + HdrH + 12f, halfW, _settings.SongProgressMode, a);
+            DrawRevealModeGroup(g, "ctrlmode:", x1, cRev.Y + HdrH + 10f, halfW, _settings.PlaybackControlsMode, a);
+            DrawRevealModeGroup(g, "progmode:", x2, cRev.Y + HdrH + 10f, halfW, _settings.SongProgressMode, a);
 
-            float exDivY = cRev.Y + HdrH + 54f;
+            float exDivY = cRev.Y + HdrH + 50f;
             DrawDivider(g, cRev.X + 16f, exDivY, cRev.Width - 32f, a);
             float extraAlpha = (_settings.PlaybackControlsMode == OverlayRevealMode.Off) ? (a * 0.45f) : a;
-            DrawToggleRow(g, "tog:extracontrols", cRev.X + 16f, exDivY + 2f, cRev.Width - 32f,
-                Lang.T("opt.extracontrols"), Lang.T("opt.extracontrols.sub"), _togExtraControls, extraAlpha, 39f);
+            DrawToggleRow(g, "tog:extracontrols", cRev.X + 16f, exDivY + 1f, cRev.Width - 32f,
+                Lang.T("opt.extracontrols"), Lang.T("opt.extracontrols.sub"), _togExtraControls, extraAlpha, 36f);
             y = cRev.Bottom + gap;
 
             // POSITION — mini screen on the left, actions on the right
-            RectangleF cPos = new RectangleF(body.X, y, body.Width, HdrH + 12f + 136f + 14f);
+            RectangleF cPos = new RectangleF(body.X, y, body.Width, HdrH + 10f + 122f + 12f);
             LiquidGlass.DrawBentoCard(g, cPos, 10f, a);
             DrawCardHeader(g, cPos, Lang.T("sec.position"), a);
 
-            _miniScreenRect = new RectangleF(cPos.X + 16f, cPos.Y + HdrH + 12f, 330f, 136f);
+            _miniScreenRect = new RectangleF(cPos.X + 16f, cPos.Y + HdrH + 10f, 330f, 122f);
             LiquidGlass.DrawRecessedWell(g, _miniScreenRect, 8f, a);
 
             OsdSnapPreset[] snaps = new OsdSnapPreset[]
