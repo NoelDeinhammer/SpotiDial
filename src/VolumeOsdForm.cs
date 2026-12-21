@@ -88,9 +88,13 @@ namespace SpotifyVolumeKnob
         private bool _timelinePollBusy;
         private PlaybackExtrasState _extras;
         private int _shuffleReqGen;
+        private double _shuffleHoldUntilMs;
+        private int _likeReqGen;
+        private double _likeHoldUntilMs;
+        private double _extrasFollowUpDueMs;
         private double _lastExtrasPollMs = -10000;
         private bool _extrasPollBusy;
-        private readonly HashSet<string> _likedTracks = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> _likedTracks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private RectangleF _btnPrevRect;
         private RectangleF _btnPlayRect;
         private RectangleF _btnNextRect;
@@ -278,8 +282,36 @@ namespace SpotifyVolumeKnob
         public event Action<float> VolumeDragChanged;
         public event Action<float> VolumeDragCommitted;
         public event Action<double> SeekRequested;
+        public event Action<Point> ContextMenuRequested;
+        public event Action<string, bool> LikeStateChanged;
+        public event Action<ShuffleModeState> ShuffleStateChanged;
 
         public bool IsOverlayVisible { get { return _state != AnimState.Hidden; } }
+        public PlaybackExtrasState CurrentExtras { get { return _extras; } }
+        public bool IsCurrentTrackLiked { get { return _track.HasTrack && _likedTracks.Contains(CurrentTrackLikeKey()); } }
+
+        public void SyncShuffleState(ShuffleModeState mode)
+        {
+            bool changed = (_extras.ShuffleMode != mode || _extras.ShuffleActive != (mode != ShuffleModeState.Off));
+            _extras.ShuffleMode = mode;
+            _extras.ShuffleActive = (mode != ShuffleModeState.Off);
+            if (changed && _state != AnimState.Hidden)
+            {
+                WakeLoop();
+                RenderLayered();
+            }
+        }
+
+        public void SyncLikedState(string trackKey, bool liked)
+        {
+            if (string.IsNullOrEmpty(trackKey)) return;
+            bool changed = liked ? _likedTracks.Add(trackKey) : _likedTracks.Remove(trackKey);
+            if (changed && _state != AnimState.Hidden)
+            {
+                WakeLoop();
+                RenderLayered();
+            }
+        }
 
         public Bitmap CloneCover()
         {
@@ -1056,9 +1088,16 @@ namespace SpotifyVolumeKnob
             _isPreviewTrack = false;
             if (changed)
             {
-                _marqueeStartMs = _clock.Elapsed.TotalMilliseconds;
+                double nowMs = _clock.Elapsed.TotalMilliseconds;
+                _marqueeStartMs = nowMs;
                 _timeline = new TrackTimeline();
+                _likeHoldUntilMs = 0;
                 if (_progMode != OverlayRevealMode.Off) RequestTimelinePoll(true);
+                if (_showExtraControls && _ctrlMode != OverlayRevealMode.Off)
+                {
+                    RequestExtrasPoll(true);
+                    _extrasFollowUpDueMs = nowMs + 420.0;
+                }
             }
 
             if (popOverlay && _showTrackInfo && info.HasTrack)
@@ -1530,9 +1569,17 @@ namespace SpotifyVolumeKnob
             {
                 RequestTimelinePoll(false);
             }
-            if (_showExtraControls && _ctrlMode != OverlayRevealMode.Off && !_isPreviewTrack && now - _lastExtrasPollMs >= 1800.0)
+            if (_showExtraControls && _ctrlMode != OverlayRevealMode.Off && !_isPreviewTrack)
             {
-                RequestExtrasPoll(false);
+                if (_extrasFollowUpDueMs > 0 && now >= _extrasFollowUpDueMs)
+                {
+                    _extrasFollowUpDueMs = 0;
+                    RequestExtrasPoll(true);
+                }
+                else if (now - _lastExtrasPollMs >= 1800.0)
+                {
+                    RequestExtrasPoll(false);
+                }
             }
 
             if (_trackTransT < 1f) _trackTransT = Math.Min(1f, _trackTransT + dt * 3.6f);
@@ -1843,9 +1890,10 @@ namespace SpotifyVolumeKnob
             }
             else
             {
-                // Steady ambient playback: 40 FPS for live EQ/Wave or scrolling marquee, 30 FPS for Vinyl/Cassette/Hi-Fi, 24 FPS otherwise
-                int ambFps = (_iconMode == OverlayIconMode.Equalizer || _iconMode == OverlayIconMode.Waveform || _marqueeActive) ? 40
-                           : ((_iconMode == OverlayIconMode.Vinyl || _iconMode == OverlayIconMode.Cassette || _iconMode == OverlayIconMode.HiFiReceiver) ? 30 : 24);
+                // Steady ambient playback: 45 FPS for smooth Vinyl spin, 40 FPS for live EQ/Wave or marquee, 30 FPS for Cassette/Hi-Fi, 24 FPS otherwise
+                int ambFps = (_iconMode == OverlayIconMode.Vinyl) ? 45
+                           : ((_iconMode == OverlayIconMode.Equalizer || _iconMode == OverlayIconMode.Waveform || _marqueeActive) ? 40
+                           : ((_iconMode == OverlayIconMode.Cassette || _iconMode == OverlayIconMode.HiFiReceiver) ? 30 : 24));
                 _pacer.SetTargetFps(ambFps);
             }
         }
@@ -2141,6 +2189,9 @@ namespace SpotifyVolumeKnob
                     else if (nextMode == ShuffleModeState.On) _smartSparklePopVel = 3.8f;
 
                     int reqGen = ++_shuffleReqGen;
+                    _shuffleHoldUntilMs = _clock.Elapsed.TotalMilliseconds + 1400.0;
+                    Action<ShuffleModeState> evSh = ShuffleStateChanged;
+                    if (evSh != null && !_isPreviewTrack) evSh(nextMode);
                     if (!_isPreviewTrack)
                     {
                         MediaController.CycleShuffleAsync(nextMode, delegate(PlaybackExtrasState st)
@@ -2167,13 +2218,41 @@ namespace SpotifyVolumeKnob
                 else if (ctrlHit == 5)
                 {
                     string key = CurrentTrackLikeKey();
+                    string title = _track.HasTrack ? _track.Title : null;
                     bool nowLiked;
                     if (_likedTracks.Contains(key)) { _likedTracks.Remove(key); nowLiked = false; }
                     else { _likedTracks.Add(key); nowLiked = true; }
                     _heartPopVel = nowLiked ? 7.2f : 4.2f;
+                    Action<string, bool> evLike = LikeStateChanged;
+                    if (evLike != null && !_isPreviewTrack) evLike(key, nowLiked);
+
                     if (!_isPreviewTrack)
                     {
-                        MediaController.ToggleLikeAsync(null);
+                        int gen = ++_likeReqGen;
+                        _likeHoldUntilMs = _clock.Elapsed.TotalMilliseconds + 1200.0;
+                        MediaController.ToggleLikeAsync(title, nowLiked, delegate(bool ok, bool likedKnown, bool realLiked)
+                        {
+                            try
+                            {
+                                if (!IsDisposed && IsHandleCreated)
+                                {
+                                    BeginInvoke(new Action(delegate
+                                    {
+                                        if (gen != _likeReqGen) return;
+                                        _likeHoldUntilMs = 0;
+                                        if (likedKnown)
+                                        {
+                                            if (realLiked) _likedTracks.Add(key);
+                                            else _likedTracks.Remove(key);
+                                            Action<string, bool> ev2 = LikeStateChanged;
+                                            if (ev2 != null) ev2(key, realLiked);
+                                            WakeLoop();
+                                        }
+                                    }));
+                                }
+                            }
+                            catch { }
+                        });
                     }
                 }
 
@@ -2405,6 +2484,18 @@ namespace SpotifyVolumeKnob
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Right)
+            {
+                if (_moveMode) { ExitMoveMode(); return; }
+                // Right-click context menu is ONLY available when click-through is turned OFF
+                if (!_clickThrough)
+                {
+                    _lastActivityMs = _clock.Elapsed.TotalMilliseconds;
+                    Action<Point> ctx = ContextMenuRequested;
+                    if (ctx != null) ctx(Cursor.Position);
+                }
+                return;
+            }
             if (e.Button != MouseButtons.Left) return;
             if (_pressedCtrl >= 0) { _pressedCtrl = -1; WakeLoop(); }
 
@@ -3399,20 +3490,23 @@ namespace SpotifyVolumeKnob
             float primaryAmp = Math.Max(1.4f, maxWaveAmp * _waveDispAmp);
             float echoAmp = maxWaveAmp * 0.78f * _waveEchoAmp;
 
-            const int Pts = 52;
+            // Dense 128-point high-resolution polyline with Round joins eliminates spline kinks & jagged segments
+            const int Pts = 128;
             PointF[] w1 = new PointF[Pts];
             PointF[] w2 = new PointF[Pts];
+            float inv = 1f / (Pts - 1);
             for (int i = 0; i < Pts; i++)
             {
-                float t = i / (float)(Pts - 1);
-                float win = (float)Math.Pow(Math.Sin(t * Math.PI), 0.55);
+                float t = i * inv;
+                float sEnv = (float)Math.Sin(t * Math.PI);
+                float win = (float)Math.Pow(sEnv, 0.72);
                 float x = top.X + padX + t * waveW;
-                double s1 = Math.Sin(t * Math.PI * 4.2 + _waveFlowPhase)
-                          + 0.26 * _waveRipple * Math.Sin(t * Math.PI * 7.8 - _waveFlowPhase * 1.35 + 0.6);
-                double s2 = Math.Sin(t * Math.PI * 3.2 - _waveFlowPhase * 0.82 + 1.4)
-                          + 0.22 * _waveRipple * Math.Sin(t * Math.PI * 6.4 + _waveFlowPhase * 1.15);
-                w1[i] = new PointF(x, midY + (float)s1 * primaryAmp * win * 0.92f);
-                w2[i] = new PointF(x, midY + (float)s2 * echoAmp * win * 0.90f);
+                double s1 = Math.Sin(t * Math.PI * 3.8 + _waveFlowPhase) * 0.84
+                          + 0.20 * (0.35 + _waveRipple) * Math.Sin(t * Math.PI * 5.8 - _waveFlowPhase * 1.25 + 0.6);
+                double s2 = Math.Sin(t * Math.PI * 2.9 - _waveFlowPhase * 0.78 + 1.4) * 0.86
+                          + 0.16 * (0.35 + _waveRipple) * Math.Sin(t * Math.PI * 5.0 + _waveFlowPhase * 1.08);
+                w1[i] = new PointF(x, midY + (float)s1 * primaryAmp * win * 0.94f);
+                w2[i] = new PointF(x, midY + (float)s2 * echoAmp * win * 0.92f);
             }
 
             float vol = Gfx.Clamp01(_displayVolume);
@@ -3420,37 +3514,48 @@ namespace SpotifyVolumeKnob
 
             // Unlit right half (calm translucent gray; subtle dark backing in Transparent mode)
             GraphicsState rightSt = g.Save();
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.SetClip(new RectangleF(splitX, waveTop - 4f, top.Right - splitX, waveBot - waveTop + 8f));
             if (IsTransparentBg)
             {
                 using (Pen sh1 = new Pen(Color.FromArgb(115, 0, 0, 0), 3.0f))
                 using (Pen sh2 = new Pen(Color.FromArgb(72, 0, 0, 0), 2.3f))
                 {
-                    sh1.StartCap = LineCap.Round; sh1.EndCap = LineCap.Round;
-                    g.DrawCurve(sh2, w2);
-                    g.DrawCurve(sh1, w1);
+                    sh1.StartCap = LineCap.Round; sh1.EndCap = LineCap.Round; sh1.LineJoin = LineJoin.Round;
+                    sh2.StartCap = LineCap.Round; sh2.EndCap = LineCap.Round; sh2.LineJoin = LineJoin.Round;
+                    g.DrawLines(sh2, w2);
+                    g.DrawLines(sh1, w1);
                 }
             }
-            using (Pen dim1 = new Pen(Color.FromArgb(IsTransparentBg ? 128 : 52, 255, 255, 255), 1.8f))
+            using (Pen dim1 = new Pen(Color.FromArgb(IsTransparentBg ? 128 : 54, 255, 255, 255), 1.85f))
             using (Pen dim2 = new Pen(Color.FromArgb(IsTransparentBg ? 74 : 28, 255, 255, 255), 1.3f))
             {
-                dim1.StartCap = LineCap.Round; dim1.EndCap = LineCap.Round;
-                g.DrawCurve(dim2, w2);
-                g.DrawCurve(dim1, w1);
+                dim1.StartCap = LineCap.Round; dim1.EndCap = LineCap.Round; dim1.LineJoin = LineJoin.Round;
+                dim2.StartCap = LineCap.Round; dim2.EndCap = LineCap.Round; dim2.LineJoin = LineJoin.Round;
+                g.DrawLines(dim2, w2);
+                g.DrawLines(dim1, w1);
             }
             g.Restore(rightSt);
 
-            // Lit left half (crisp accent/cover color, subtly bolder stroke on loud peaks!)
+            // Lit left half (silky glowing accent ribbon + crisp bright silk core)
             GraphicsState leftSt = g.Save();
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.SetClip(new RectangleF(top.X, waveTop - 4f, Math.Max(0f, splitX - top.X), waveBot - waveTop + 8f));
-            float litW1 = 1.75f + _waveDispAmp * 1.10f;
-            float litW2 = 1.25f + _waveEchoAmp * 0.55f;
-            using (Pen lit1 = new Pen(accent, litW1))
-            using (Pen lit2 = new Pen(Gfx.WithA(accent, (int)(92 + 50 * _waveDispAmp)), litW2))
+            float litW1 = 1.85f + _waveDispAmp * 0.95f;
+            float litW2 = 1.25f + _waveEchoAmp * 0.50f;
+            using (Pen halo1 = new Pen(Gfx.WithA(accent, (int)(54 + 34 * _waveDispAmp)), litW1 + 2.8f))
+            using (Pen lit1 = new Pen(Gfx.Lighten(accent, 0.10f), litW1))
+            using (Pen core1 = new Pen(Color.FromArgb((int)(96 + 52 * _waveDispAmp), 255, 255, 255), 0.9f))
+            using (Pen lit2 = new Pen(Gfx.WithA(accent, (int)(86 + 48 * _waveDispAmp)), litW2))
             {
-                lit1.StartCap = LineCap.Round; lit1.EndCap = LineCap.Round;
-                g.DrawCurve(lit2, w2);
-                g.DrawCurve(lit1, w1);
+                halo1.StartCap = LineCap.Round; halo1.EndCap = LineCap.Round; halo1.LineJoin = LineJoin.Round;
+                lit1.StartCap = LineCap.Round; lit1.EndCap = LineCap.Round; lit1.LineJoin = LineJoin.Round;
+                core1.StartCap = LineCap.Round; core1.EndCap = LineCap.Round; core1.LineJoin = LineJoin.Round;
+                lit2.StartCap = LineCap.Round; lit2.EndCap = LineCap.Round; lit2.LineJoin = LineJoin.Round;
+                g.DrawLines(lit2, w2);
+                g.DrawLines(halo1, w1);
+                g.DrawLines(lit1, w1);
+                g.DrawLines(core1, w1);
             }
             g.Restore(leftSt);
 
@@ -5044,10 +5149,16 @@ namespace SpotifyVolumeKnob
         {
             if (_isPreviewTrack) return "__preview__";
             if (_track.HasTrack && !string.IsNullOrEmpty(_track.RawTitle)) return _track.RawTitle;
+            if (_track.HasTrack) return (_track.Artist ?? "") + " - " + (_track.Title ?? "");
             return "__current__";
         }
 
         private void ApplyExtrasResult(PlaybackExtrasState st)
+        {
+            ApplyExtrasResult(st, null);
+        }
+
+        private void ApplyExtrasResult(PlaybackExtrasState st, string polledTrackKey)
         {
             try
             {
@@ -5058,8 +5169,18 @@ namespace SpotifyVolumeKnob
                         _extrasPollBusy = false;
                         if (st.HasSession)
                         {
-                            // Preserve Smart Shuffle across SMTC polls (SMTC only reports a boolean ShuffleActive)
-                            if (st.ShuffleActive && _extras.ShuffleMode == ShuffleModeState.Smart)
+                            if (_clock.Elapsed.TotalMilliseconds < _shuffleHoldUntilMs)
+                            {
+                                // Keep pending Shuffle click intact while UIA invoke is in-flight
+                                st.ShuffleMode = _extras.ShuffleMode;
+                                st.ShuffleActive = _extras.ShuffleActive;
+                            }
+                            else if (st.ShuffleModeKnown)
+                            {
+                                // Authoritative 3-state Shuffle directly from Spotify Desktop UIA (Off / On / Smart)
+                                st.ShuffleActive = (st.ShuffleMode != ShuffleModeState.Off);
+                            }
+                            else if (st.ShuffleActive && _extras.ShuffleMode == ShuffleModeState.Smart)
                             {
                                 st.ShuffleMode = ShuffleModeState.Smart;
                             }
@@ -5067,7 +5188,27 @@ namespace SpotifyVolumeKnob
                             {
                                 st.ShuffleMode = st.ShuffleActive ? ShuffleModeState.On : ShuffleModeState.Off;
                             }
+                            ShuffleModeState prevSh = _extras.ShuffleMode;
                             _extras = st;
+                            if (prevSh != _extras.ShuffleMode)
+                            {
+                                Action<ShuffleModeState> evSh = ShuffleStateChanged;
+                                if (evSh != null) evSh(_extras.ShuffleMode);
+                            }
+                        }
+                        if (st.LikedKnown && !_isPreviewTrack && _track.HasTrack &&
+                            _clock.Elapsed.TotalMilliseconds >= _likeHoldUntilMs)
+                        {
+                            string curKey = CurrentTrackLikeKey();
+                            if (string.IsNullOrEmpty(polledTrackKey) || string.Equals(polledTrackKey, curKey, StringComparison.OrdinalIgnoreCase))
+                            {
+                                bool changed = st.IsLiked ? _likedTracks.Add(curKey) : _likedTracks.Remove(curKey);
+                                if (changed)
+                                {
+                                    Action<string, bool> ev = LikeStateChanged;
+                                    if (ev != null) ev(curKey, st.IsLiked);
+                                }
+                            }
                         }
                         WakeLoop();
                     }));
@@ -5086,9 +5227,12 @@ namespace SpotifyVolumeKnob
                     BeginInvoke(new Action(delegate
                     {
                         if (reqGen != _shuffleReqGen) return; // Superseded by a newer rapid click
+                        _shuffleHoldUntilMs = 0;
                         if (st.HasSession)
                         {
                             _extras = st;
+                            Action<ShuffleModeState> evSh = ShuffleStateChanged;
+                            if (evSh != null) evSh(_extras.ShuffleMode);
                         }
                         WakeLoop();
                     }));
@@ -5105,9 +5249,12 @@ namespace SpotifyVolumeKnob
             _lastExtrasPollMs = now;
             _extrasPollBusy = true;
 
-            MediaController.ReadPlaybackExtrasAsync(delegate(PlaybackExtrasState st)
+            string polledKey = _track.HasTrack ? CurrentTrackLikeKey() : null;
+            string polledTitle = _track.HasTrack ? _track.Title : null;
+
+            MediaController.ReadPlaybackExtrasAsync(polledTitle, delegate(PlaybackExtrasState st)
             {
-                ApplyExtrasResult(st);
+                ApplyExtrasResult(st, polledKey);
             });
         }
 

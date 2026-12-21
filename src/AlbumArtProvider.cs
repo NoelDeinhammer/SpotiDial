@@ -5,6 +5,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Windows.Foundation;
 using Windows.Media.Control;
@@ -16,13 +19,17 @@ namespace SpotifyVolumeKnob
     {
         public string RawTitle;
         public Bitmap Cover;
+        public Bitmap HiResCover;
         public bool HasColor;
         public Color DominantColor;
     }
 
     /// <summary>
-    /// Fetches Spotify's live album cover thumbnail locally via Windows SMTC (zero web requests)
-    /// on a background thread and extracts a luminous dominant accent color.
+    /// Fetches Spotify's live album cover thumbnail locally via Windows SMTC on a background
+    /// thread and extracts a luminous dominant accent color. When Fullscreen mode requests
+    /// high-resolution artwork (WantHiRes = true), preserves SMTC's full native resolution
+    /// immediately and upgrades smaller SMTC thumbnails (<520px) asynchronously to crisp
+    /// 800x800 artwork via exact-matched iTunes Search lookup.
     /// </summary>
     public sealed class AlbumArtProvider : IDisposable
     {
@@ -31,8 +38,16 @@ namespace SpotifyVolumeKnob
         private string _lastRawTitle;
         private string _lastSmtcKey;
         private volatile bool _disposed;
+        private volatile bool _wantHiRes;
 
         public event Action<AlbumArtResult> ArtLoaded;
+        public event Action<AlbumArtResult> HiResArtLoaded;
+
+        public bool WantHiRes
+        {
+            get { return _wantHiRes; }
+            set { _wantHiRes = value; }
+        }
 
         public AlbumArtProvider(ISynchronizeInvoke ui)
         {
@@ -47,11 +62,13 @@ namespace SpotifyVolumeKnob
             _lastRawTitle = track.RawTitle;
             int gen = Interlocked.Increment(ref _generation);
             string expectedTitle = track.Title ?? "";
+            string expectedArtist = track.Artist ?? "";
             string rawTitle = track.RawTitle;
+            bool wantHiRes = _wantHiRes;
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                FetchWorker(gen, rawTitle, expectedTitle);
+                FetchWorker(gen, rawTitle, expectedArtist, expectedTitle, wantHiRes);
             });
         }
 
@@ -71,7 +88,7 @@ namespace SpotifyVolumeKnob
             return default(T);
         }
 
-        private void FetchWorker(int gen, string rawTitle, string expectedTitle)
+        private void FetchWorker(int gen, string rawTitle, string expectedArtist, string expectedTitle, bool wantHiRes)
         {
             try
             {
@@ -101,13 +118,13 @@ namespace SpotifyVolumeKnob
 
                     string smtcTitle = props.Title ?? "";
                     string smtcArtist = props.Artist ?? "";
+                    string smtcAlbum = props.AlbumTitle ?? "";
                     string smtcKey = smtcArtist + "|" + smtcTitle;
 
                     bool titleMatches = string.IsNullOrEmpty(expectedTitle) ||
                         smtcTitle.Equals(expectedTitle, StringComparison.OrdinalIgnoreCase) ||
                         expectedTitle.IndexOf(smtcTitle, StringComparison.OrdinalIgnoreCase) >= 0;
 
-                    // If SMTC still reports the previous song right after skipping, wait briefly for Spotify to flush it
                     if (attempt < 3 && !titleMatches && string.Equals(smtcKey, _lastSmtcKey, StringComparison.Ordinal))
                     {
                         Thread.Sleep(280);
@@ -125,8 +142,11 @@ namespace SpotifyVolumeKnob
                         return;
                     }
 
-                    Bitmap cover = LoadThumbBitmap(thumbRef);
-                    if (cover == null)
+                    bool fetchHiResNow = wantHiRes || _wantHiRes;
+                    Bitmap smallCover;
+                    Bitmap hiResNative;
+                    int nativeSide;
+                    if (!LoadThumbBitmaps(thumbRef, fetchHiResNow, out smallCover, out hiResNative, out nativeSide) || smallCover == null)
                     {
                         if (attempt < 3)
                         {
@@ -138,21 +158,32 @@ namespace SpotifyVolumeKnob
 
                     if (_disposed || gen != _generation)
                     {
-                        cover.Dispose();
+                        smallCover.Dispose();
+                        if (hiResNative != null) hiResNative.Dispose();
                         return;
                     }
 
                     _lastSmtcKey = smtcKey;
                     Color dom;
-                    bool hasColor = ExtractVibrantColor(cover, out dom);
+                    bool hasColor = ExtractVibrantColor(smallCover, out dom);
 
                     AlbumArtResult res = new AlbumArtResult();
                     res.RawTitle = rawTitle;
-                    res.Cover = cover;
+                    res.Cover = smallCover;
+                    res.HiResCover = hiResNative;
                     res.HasColor = hasColor;
                     res.DominantColor = dom;
 
-                    DispatchResult(res);
+                    DispatchResult(res, false);
+
+                    // If Fullscreen is active and Spotify SMTC only delivered a small thumbnail (<520px),
+                    // asynchronously upgrade to crisp 800x800 artwork verified by artist + title match.
+                    if ((fetchHiResNow || _wantHiRes) && nativeSide < 520)
+                    {
+                        string qArtist = !string.IsNullOrEmpty(smtcArtist) ? smtcArtist : expectedArtist;
+                        string qTitle = !string.IsNullOrEmpty(smtcTitle) ? smtcTitle : expectedTitle;
+                        TryFetchHiResUpgrade(gen, rawTitle, qArtist, qTitle, smtcAlbum, hasColor, dom);
+                    }
                     return;
                 }
             }
@@ -160,6 +191,184 @@ namespace SpotifyVolumeKnob
             {
                 // Graceful fallback if SMTC is unavailable
             }
+        }
+
+        private void TryFetchHiResUpgrade(int gen, string rawTitle, string artist, string title, string album, bool hasColor, Color dom)
+        {
+            if (_disposed || !_wantHiRes || gen != _generation) return;
+            if (string.IsNullOrEmpty(title)) return;
+
+            try
+            {
+                try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
+
+                string query = string.IsNullOrEmpty(artist) ? title : (artist + " " + title);
+                string url = "https://itunes.apple.com/search?term=" + Uri.EscapeDataString(query) + "&media=music&entity=song&limit=6";
+                string json = DownloadStringQuick(url, 3800);
+                if (string.IsNullOrEmpty(json) || _disposed || !_wantHiRes || gen != _generation) return;
+
+                string artUrl = FindMatchingItunesArtworkUrl(json, artist, title, album);
+                if (string.IsNullOrEmpty(artUrl) || _disposed || !_wantHiRes || gen != _generation) return;
+
+                // Upgrade iTunes 100x100 thumbnail URL to crisp 800x800 square JPEG
+                string hiUrl = Regex.Replace(artUrl, @"\d+x\d+bb\.", "800x800bb.", RegexOptions.IgnoreCase);
+                byte[] imgBytes = DownloadBytesQuick(hiUrl, 4500);
+                if (imgBytes == null || imgBytes.Length < 2048 || _disposed || !_wantHiRes || gen != _generation) return;
+
+                Bitmap hiBmp = null;
+                using (MemoryStream ms = new MemoryStream(imgBytes))
+                using (Image raw = Image.FromStream(ms))
+                {
+                    int side = Math.Min(raw.Width, raw.Height);
+                    if (side < 400) return;
+                    int dstSide = Math.Min(800, side);
+                    int sx = (raw.Width - side) / 2;
+                    int sy = (raw.Height - side) / 2;
+                    hiBmp = new Bitmap(dstSide, dstSide, PixelFormat.Format32bppPArgb);
+                    using (Graphics g = Graphics.FromImage(hiBmp))
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.SmoothingMode = SmoothingMode.HighQuality;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.DrawImage(raw, new Rectangle(0, 0, dstSide, dstSide), new Rectangle(sx, sy, side, side), GraphicsUnit.Pixel);
+                    }
+                }
+
+                if (_disposed || !_wantHiRes || gen != _generation)
+                {
+                    if (hiBmp != null) hiBmp.Dispose();
+                    return;
+                }
+
+                AlbumArtResult up = new AlbumArtResult();
+                up.RawTitle = rawTitle;
+                up.HiResCover = hiBmp;
+                up.HasColor = hasColor;
+                up.DominantColor = dom;
+                DispatchResult(up, true);
+            }
+            catch
+            {
+                // Silent fallback: native SMTC cover stays displayed
+            }
+        }
+
+        private static string DownloadStringQuick(string url, int timeoutMs)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.UserAgent = "SpotiDial/3.2";
+            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream st = resp.GetResponseStream())
+            using (StreamReader sr = new StreamReader(st, Encoding.UTF8))
+            {
+                return sr.ReadToEnd();
+            }
+        }
+
+        private static byte[] DownloadBytesQuick(string url, int timeoutMs)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.UserAgent = "SpotiDial/3.2";
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream st = resp.GetResponseStream())
+            using (MemoryStream ms = new MemoryStream())
+            {
+                byte[] buf = new byte[16384];
+                int read;
+                int total = 0;
+                while ((read = st.Read(buf, 0, buf.Length)) > 0)
+                {
+                    total += read;
+                    if (total > 6 * 1024 * 1024) return null;
+                    ms.Write(buf, 0, read);
+                }
+                return ms.ToArray();
+            }
+        }
+
+        private static string FindMatchingItunesArtworkUrl(string json, string wantArtist, string wantTitle, string wantAlbum)
+        {
+            string normTitle = NormalizeForMatch(wantTitle);
+            string normArtist = NormalizeForMatch(wantArtist);
+            string normAlbum = NormalizeForMatch(wantAlbum);
+            if (string.IsNullOrEmpty(normTitle)) return null;
+
+            // Split lightweight JSON result objects safely without external JSON dependencies
+            string[] blocks = Regex.Split(json, @"\{\s*""wrapperType""");
+            string bestUrl = null;
+            int bestScore = 0;
+
+            for (int i = 1; i < blocks.Length; i++)
+            {
+                string blk = blocks[i];
+                string trackName = ExtractJsonField(blk, "trackName");
+                string artistName = ExtractJsonField(blk, "artistName");
+                string albumName = ExtractJsonField(blk, "collectionName");
+                string artUrl = ExtractJsonField(blk, "artworkUrl100");
+                if (string.IsNullOrEmpty(artUrl)) continue;
+
+                string nt = NormalizeForMatch(trackName);
+                string na = NormalizeForMatch(artistName);
+                string nal = NormalizeForMatch(albumName);
+
+                bool titleOk = !string.IsNullOrEmpty(nt) &&
+                    (nt == normTitle || nt.Contains(normTitle) || normTitle.Contains(nt));
+                if (!titleOk) continue;
+
+                bool artistOk = string.IsNullOrEmpty(normArtist) ||
+                    (!string.IsNullOrEmpty(na) && (na == normArtist || na.Contains(normArtist) || normArtist.Contains(na)));
+                if (!artistOk) continue;
+
+                int score = 10;
+                if (nt == normTitle) score += 8;
+                if (!string.IsNullOrEmpty(normArtist) && na == normArtist) score += 8;
+                if (!string.IsNullOrEmpty(normAlbum) && !string.IsNullOrEmpty(nal) &&
+                    (nal == normAlbum || nal.Contains(normAlbum) || normAlbum.Contains(nal)))
+                    score += 12;
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestUrl = artUrl.Replace("\\/", "/");
+                }
+            }
+            return bestUrl;
+        }
+
+        private static string ExtractJsonField(string block, string fieldName)
+        {
+            Match m = Regex.Match(block, "\"" + fieldName + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+            if (!m.Success) return "";
+            string raw = m.Groups[1].Value;
+            return Regex.Unescape(raw);
+        }
+
+        private static string NormalizeForMatch(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            // Strip parenthetical remix/remaster tags for flexible title matching
+            string stripped = Regex.Replace(s, @"\s*[\(\[].*?[\)\]]", " ");
+            StringBuilder sb = new StringBuilder(stripped.Length);
+            for (int i = 0; i < stripped.Length; i++)
+            {
+                char c = char.ToLowerInvariant(stripped[i]);
+                if (char.IsLetterOrDigit(c)) sb.Append(c);
+            }
+            string res = sb.ToString();
+            if (res.Length >= 2) return res;
+            // Fallback keeping content inside parentheses if whole title was parenthesized
+            sb.Length = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = char.ToLowerInvariant(s[i]);
+                if (char.IsLetterOrDigit(c)) sb.Append(c);
+            }
+            return sb.ToString();
         }
 
         private static GlobalSystemMediaTransportControlsSession FindSpotifySession(GlobalSystemMediaTransportControlsSessionManager mgr)
@@ -193,20 +402,23 @@ namespace SpotifyVolumeKnob
             return null;
         }
 
-        private static Bitmap LoadThumbBitmap(IRandomAccessStreamReference thumbRef)
+        private static bool LoadThumbBitmaps(IRandomAccessStreamReference thumbRef, bool includeHiRes, out Bitmap small96, out Bitmap hiResNative, out int nativeSide)
         {
+            small96 = null;
+            hiResNative = null;
+            nativeSide = 0;
             try
             {
                 using (IRandomAccessStreamWithContentType winrtStream = AwaitWinRt(thumbRef.OpenReadAsync()))
                 {
-                    if (winrtStream == null || winrtStream.Size == 0 || winrtStream.Size > 16 * 1024 * 1024) return null;
+                    if (winrtStream == null || winrtStream.Size == 0 || winrtStream.Size > 16 * 1024 * 1024) return false;
                     uint size = (uint)winrtStream.Size;
                     byte[] bytes = new byte[size];
 
                     using (DataReader reader = new DataReader(winrtStream.GetInputStreamAt(0)))
                     {
                         uint loaded = AwaitWinRt(reader.LoadAsync(size));
-                        if (loaded == 0) return null;
+                        if (loaded == 0) return false;
                         if (loaded < size) bytes = new byte[loaded];
                         reader.ReadBytes(bytes);
                     }
@@ -214,26 +426,43 @@ namespace SpotifyVolumeKnob
                     using (MemoryStream ms = new MemoryStream(bytes))
                     using (Image raw = Image.FromStream(ms))
                     {
-                        // Center-crop to square and resize cleanly to 96x96 PArgb
                         int side = Math.Min(raw.Width, raw.Height);
+                        nativeSide = side;
                         int sx = (raw.Width - side) / 2;
                         int sy = (raw.Height - side) / 2;
 
-                        Bitmap dst = new Bitmap(96, 96, PixelFormat.Format32bppPArgb);
-                        using (Graphics g = Graphics.FromImage(dst))
+                        // Compact 96x96 for the lightweight floating overlay
+                        small96 = new Bitmap(96, 96, PixelFormat.Format32bppPArgb);
+                        using (Graphics g = Graphics.FromImage(small96))
                         {
                             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                             g.SmoothingMode = SmoothingMode.HighQuality;
                             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                             g.DrawImage(raw, new Rectangle(0, 0, 96, 96), new Rectangle(sx, sy, side, side), GraphicsUnit.Pixel);
                         }
-                        return dst;
+
+                        // Full native SMTC square resolution (up to 640px) when Fullscreen is open!
+                        if (includeHiRes && side > 0)
+                        {
+                            int hiSide = Math.Min(640, side);
+                            hiResNative = new Bitmap(hiSide, hiSide, PixelFormat.Format32bppPArgb);
+                            using (Graphics g = Graphics.FromImage(hiResNative))
+                            {
+                                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                g.SmoothingMode = SmoothingMode.HighQuality;
+                                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                                g.DrawImage(raw, new Rectangle(0, 0, hiSide, hiSide), new Rectangle(sx, sy, side, side), GraphicsUnit.Pixel);
+                            }
+                        }
+                        return true;
                     }
                 }
             }
             catch
             {
-                return null;
+                if (small96 != null) { small96.Dispose(); small96 = null; }
+                if (hiResNative != null) { hiResNative.Dispose(); hiResNative = null; }
+                return false;
             }
         }
 
@@ -246,7 +475,7 @@ namespace SpotifyVolumeKnob
             result = AppSettings.DefaultAccent;
             if (bmp == null) return false;
 
-            const int Buckets = 18; // 20-degree hue slices
+            const int Buckets = 18;
             float[] score = new float[Buckets];
             float[] hueSin = new float[Buckets];
             float[] hueCos = new float[Buckets];
@@ -289,7 +518,6 @@ namespace SpotifyVolumeKnob
                     float v = max;
                     float s = (max > 0.001f) ? (d / max) : 0f;
 
-                    // Ignore near-black, near-white, and desaturated grays
                     if (v < 0.16f || s < 0.18f || (v > 0.94f && s < 0.25f)) continue;
 
                     float h;
@@ -325,7 +553,7 @@ namespace SpotifyVolumeKnob
 
             if (best < 0 || weightSum[best] < 0.25f)
             {
-                return false; // Monochrome / grayscale cover -> keep crisp fallback
+                return false;
             }
 
             float avgHue = (float)(Math.Atan2(hueSin[best], hueCos[best]) * 180.0 / Math.PI);
@@ -334,7 +562,6 @@ namespace SpotifyVolumeKnob
             float avgSat = satSum[best] / weightSum[best];
             float avgVal = valSum[best] / weightSum[best];
 
-            // Keep color vibrant and readable on dark glass
             float finalSat = Math.Max(0.55f, Math.Min(0.88f, avgSat * 1.1f));
             float finalVal = Math.Max(0.74f, Math.Min(0.96f, Math.Max(avgVal, 0.78f)));
 
@@ -342,40 +569,64 @@ namespace SpotifyVolumeKnob
             return true;
         }
 
-        private void DispatchResult(AlbumArtResult res)
+        private void DispatchResult(AlbumArtResult res, bool isHiResUpgrade)
         {
             if (_disposed || _ui == null)
             {
-                if (res.Cover != null) res.Cover.Dispose();
+                DisposeResult(res);
                 return;
             }
 
             try
             {
-                _ui.BeginInvoke(new Action<AlbumArtResult>(RaiseArtLoaded), new object[] { res });
+                if (isHiResUpgrade)
+                    _ui.BeginInvoke(new Action<AlbumArtResult>(RaiseHiResArtLoaded), new object[] { res });
+                else
+                    _ui.BeginInvoke(new Action<AlbumArtResult>(RaiseArtLoaded), new object[] { res });
             }
             catch
             {
-                if (res.Cover != null) res.Cover.Dispose();
+                DisposeResult(res);
             }
+        }
+
+        private static void DisposeResult(AlbumArtResult res)
+        {
+            if (res == null) return;
+            if (res.Cover != null) { res.Cover.Dispose(); res.Cover = null; }
+            if (res.HiResCover != null) { res.HiResCover.Dispose(); res.HiResCover = null; }
         }
 
         private void RaiseArtLoaded(AlbumArtResult res)
         {
             if (_disposed)
             {
-                if (res.Cover != null) res.Cover.Dispose();
+                DisposeResult(res);
                 return;
             }
 
             Action<AlbumArtResult> handler = ArtLoaded;
             if (handler != null) handler(res);
-            else if (res.Cover != null) res.Cover.Dispose();
+            else DisposeResult(res);
+        }
+
+        private void RaiseHiResArtLoaded(AlbumArtResult res)
+        {
+            if (_disposed)
+            {
+                DisposeResult(res);
+                return;
+            }
+
+            Action<AlbumArtResult> handler = HiResArtLoaded;
+            if (handler != null) handler(res);
+            else DisposeResult(res);
         }
 
         public void Dispose()
         {
             _disposed = true;
+            _wantHiRes = false;
             Interlocked.Increment(ref _generation);
         }
     }

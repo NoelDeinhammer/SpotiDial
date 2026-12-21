@@ -54,6 +54,20 @@ namespace SpotifyVolumeKnob
         Unbounded
     }
 
+    public enum FullscreenStage
+    {
+        Cover,
+        Vinyl,
+        Ambient
+    }
+
+    public enum FullscreenBackgroundMode
+    {
+        Artwork,
+        Spinning,
+        Atmospheric
+    }
+
     public sealed class AppSettings
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -86,6 +100,9 @@ namespace SpotifyVolumeKnob
         public int AudioSensitivityPercent { get; set; }
         public OverlayBackgroundMode BackgroundMode { get; set; }
         public int OverlayOpacityPercent { get; set; }
+        public FullscreenStage FullscreenMode { get; set; }
+        public FullscreenBackgroundMode FullscreenBackground { get; set; }
+        public int FullscreenBgOpacityPercent { get; set; }
         public string LastNotifiedUpdateTag { get; set; }
         public string Language { get; set; }
         public bool HasCustomPosition { get; set; }
@@ -123,6 +140,9 @@ namespace SpotifyVolumeKnob
             AudioSensitivityPercent = 150;
             BackgroundMode = OverlayBackgroundMode.Glass;
             OverlayOpacityPercent = 75;
+            FullscreenMode = FullscreenStage.Cover;
+            FullscreenBackground = FullscreenBackgroundMode.Atmospheric;
+            FullscreenBgOpacityPercent = 70;
             LastNotifiedUpdateTag = "";
             Language = Lang.DetectDefault();
             HasCustomPosition = false;
@@ -422,6 +442,21 @@ namespace SpotifyVolumeKnob
                         case "overlayopacity":
                             if (int.TryParse(val, out iv) && iv >= 0 && iv <= 100) s.OverlayOpacityPercent = iv;
                             break;
+                        case "fullscreenmode":
+                            {
+                                FullscreenStage fs;
+                                if (Enum.TryParse<FullscreenStage>(val, true, out fs)) s.FullscreenMode = fs;
+                                break;
+                            }
+                        case "fullscreenbackground":
+                            {
+                                FullscreenBackgroundMode fbg;
+                                if (Enum.TryParse<FullscreenBackgroundMode>(val, true, out fbg)) s.FullscreenBackground = fbg;
+                                break;
+                            }
+                        case "fullscreenbgopacity":
+                            if (int.TryParse(val, out iv) && iv >= 15 && iv <= 100) s.FullscreenBgOpacityPercent = iv;
+                            break;
                         case "lastnotifiedupdatetag":
                             s.LastNotifiedUpdateTag = val ?? "";
                             break;
@@ -510,6 +545,9 @@ namespace SpotifyVolumeKnob
             sb.AppendLine("AudioSensitivity=" + AudioSensitivityPercent.ToString());
             sb.AppendLine("OverlayBackgroundMode=" + BackgroundMode.ToString());
             sb.AppendLine("OverlayOpacity=" + OverlayOpacityPercent.ToString());
+            sb.AppendLine("FullscreenMode=" + FullscreenMode.ToString());
+            sb.AppendLine("FullscreenBackground=" + FullscreenBackground.ToString());
+            sb.AppendLine("FullscreenBgOpacity=" + FullscreenBgOpacityPercent.ToString());
             if (!string.IsNullOrEmpty(LastNotifiedUpdateTag)) sb.AppendLine("LastNotifiedUpdateTag=" + LastNotifiedUpdateTag);
             sb.AppendLine("Language=" + Language);
             sb.AppendLine("HasCustomPosition=" + HasCustomPosition.ToString());
