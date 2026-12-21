@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using System.Threading;
+using System.Windows.Automation;
 using Windows.Foundation;
 using Windows.Media;
 using Windows.Media.Control;
@@ -28,9 +29,12 @@ namespace SpotifyVolumeKnob
         public bool HasSession;
         public bool ShuffleActive;
         public ShuffleModeState ShuffleMode;
+        public bool ShuffleModeKnown;
         public bool ShuffleSupported;
         public RepeatModeState RepeatMode;
         public bool RepeatSupported;
+        public bool LikedKnown;
+        public bool IsLiked;
     }
 
     public struct TrackTimeline
@@ -53,6 +57,13 @@ namespace SpotifyVolumeKnob
         private const int APPCOMMAND_MEDIA_PREVIOUSTRACK = 12;
         private const int APPCOMMAND_MEDIA_PLAY_PAUSE = 14;
         private static readonly object _shortcutLock = new object();
+        private static readonly object _uiaLock = new object();
+        private static IntPtr _uiaCachedHwnd;
+        private static IntPtr _uiaLastWakeHwnd;
+        private static AutomationElement _uiaNowPlayingBar;
+        private static AutomationElement _uiaNowPlayingWidget;
+        private static AutomationElement _uiaPlayerControls;
+        private static DateTime _uiaLastFailUtc = DateTime.MinValue;
 
         public static void Send(ActionKind action)
         {
@@ -248,6 +259,11 @@ namespace SpotifyVolumeKnob
 
         public static void ReadPlaybackExtrasAsync(Action<PlaybackExtrasState> onResult)
         {
+            ReadPlaybackExtrasAsync(null, onResult);
+        }
+
+        public static void ReadPlaybackExtrasAsync(string expectedTitle, Action<PlaybackExtrasState> onResult)
+        {
             ThreadPool.QueueUserWorkItem(delegate
             {
                 PlaybackExtrasState st = new PlaybackExtrasState();
@@ -260,6 +276,29 @@ namespace SpotifyVolumeKnob
                     }
                 }
                 catch { }
+
+                try
+                {
+                    IntPtr spotifyHwnd = FindSpotifyWindow();
+                    bool likedKnown;
+                    bool isLiked;
+                    if (TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, false, out likedKnown, out isLiked) && likedKnown)
+                    {
+                        st.LikedKnown = true;
+                        st.IsLiked = isLiked;
+                    }
+
+                    ShuffleModeState uiShuffle;
+                    if (TryReadSpotifyShuffleState(spotifyHwnd, false, out uiShuffle))
+                    {
+                        st.HasSession = true;
+                        st.ShuffleModeKnown = true;
+                        st.ShuffleMode = uiShuffle;
+                        st.ShuffleActive = (uiShuffle != ShuffleModeState.Off);
+                    }
+                }
+                catch { }
+
                 if (onResult != null) onResult(st);
             });
         }
@@ -270,10 +309,10 @@ namespace SpotifyVolumeKnob
         }
 
         /// <summary>
-        /// Cycles Spotify's native Shuffle modes (Off -> Shuffle -> Smart Shuffle -> Off) via Spotify Desktop's
-        /// official Ctrl+S shortcut (serialized safely so rapid clicks never collide), falling back to SMTC
-        /// when no Spotify window is available, then verifying actual SMTC shuffle state to auto-detect whether
-        /// Spotify entered Smart Shuffle or turned Off.
+        /// Cycles Spotify's native Shuffle modes (Off -> Shuffle -> Smart Shuffle -> Off) by directly invoking
+        /// Spotify Desktop's Shuffle button via UI Automation InvokePattern (zero focus steal, works even when
+        /// minimized, and truly activates Smart Shuffle unlike Ctrl+S which only toggles 2-state Shuffle).
+        /// Falls back to Ctrl+S / SMTC only when Spotify's UIA button is unavailable.
         /// </summary>
         public static void CycleShuffleAsync(ShuffleModeState desiredMode, Action<PlaybackExtrasState> onResult)
         {
@@ -282,40 +321,53 @@ namespace SpotifyVolumeKnob
                 PlaybackExtrasState st = new PlaybackExtrasState();
                 try
                 {
-                    bool sentShortcut = SendSpotifyShortcut(0x11, 0, 0x53); // Ctrl + S
-                    if (sentShortcut)
-                    {
-                        Thread.Sleep(95);
-                    }
+                    IntPtr spotifyHwnd = FindSpotifyWindow();
+                    ShuffleModeState uiShuffle;
+                    bool invokedUia = TryInvokeSpotifyShuffle(spotifyHwnd, out uiShuffle);
 
-                    GlobalSystemMediaTransportControlsSessionManager mgr = AwaitWinRt(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
-                    if (mgr != null)
+                    if (!invokedUia)
                     {
-                        GlobalSystemMediaTransportControlsSession session = FindSpotifySmtcSession(mgr);
-                        if (session != null)
+                        bool sentShortcut = SendSpotifyShortcut(0x11, 0, 0x53); // Ctrl + S fallback
+                        if (sentShortcut) Thread.Sleep(95);
+
+                        GlobalSystemMediaTransportControlsSessionManager mgr = AwaitWinRt(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
+                        if (mgr != null)
                         {
-                            if (!sentShortcut)
+                            GlobalSystemMediaTransportControlsSession session = FindSpotifySmtcSession(mgr);
+                            if (session != null)
                             {
-                                AwaitWinRt(session.TryChangeShuffleActiveAsync(desiredMode != ShuffleModeState.Off));
-                                Thread.Sleep(70);
-                            }
-                            st = ReadExtrasFromSession(session);
-                            if (st.HasSession)
-                            {
-                                if (!st.ShuffleActive)
+                                if (!sentShortcut)
                                 {
-                                    st.ShuffleMode = ShuffleModeState.Off;
+                                    AwaitWinRt(session.TryChangeShuffleActiveAsync(desiredMode != ShuffleModeState.Off));
+                                    Thread.Sleep(70);
                                 }
-                                else if (desiredMode == ShuffleModeState.Smart)
+                                st = ReadExtrasFromSession(session);
+                                if (st.HasSession)
                                 {
-                                    st.ShuffleMode = ShuffleModeState.Smart;
-                                }
-                                else
-                                {
-                                    st.ShuffleMode = ShuffleModeState.On;
+                                    if (!st.ShuffleActive) st.ShuffleMode = ShuffleModeState.Off;
+                                    else if (desiredMode == ShuffleModeState.Smart) st.ShuffleMode = ShuffleModeState.Smart;
+                                    else st.ShuffleMode = ShuffleModeState.On;
                                 }
                             }
                         }
+                    }
+                    else
+                    {
+                        // Also grab current Repeat state from SMTC without overwriting authoritative UIA ShuffleMode
+                        try
+                        {
+                            GlobalSystemMediaTransportControlsSessionManager mgr = AwaitWinRt(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
+                            if (mgr != null)
+                            {
+                                st = ReadExtrasFromSession(FindSpotifySmtcSession(mgr));
+                            }
+                        }
+                        catch { }
+
+                        st.HasSession = true;
+                        st.ShuffleModeKnown = true;
+                        st.ShuffleMode = uiShuffle;
+                        st.ShuffleActive = (uiShuffle != ShuffleModeState.Off);
                     }
                 }
                 catch { }
@@ -344,6 +396,14 @@ namespace SpotifyVolumeKnob
                             st = ReadExtrasFromSession(session);
                         }
                     }
+                    ShuffleModeState uiShuffle;
+                    if (TryReadSpotifyShuffleState(FindSpotifyWindow(), false, out uiShuffle))
+                    {
+                        st.HasSession = true;
+                        st.ShuffleModeKnown = true;
+                        st.ShuffleMode = uiShuffle;
+                        st.ShuffleActive = (uiShuffle != ShuffleModeState.Off);
+                    }
                 }
                 catch { }
                 if (onResult != null) onResult(st);
@@ -352,15 +412,597 @@ namespace SpotifyVolumeKnob
 
         /// <summary>
         /// Triggers Spotify Desktop's official Like / Save to Liked Songs shortcut (Alt+Shift+B)
-        /// by briefly routing focus to the Spotify window and immediately restoring the prior window.
+        /// by briefly routing focus to the Spotify window and immediately restoring the prior window,
+        /// then verifying the real post-toggle Liked state via Spotify's UI Automation tree.
         /// </summary>
         public static void ToggleLikeAsync(Action<bool> onDone)
         {
-            ThreadPool.QueueUserWorkItem(delegate
+            ToggleLikeAsync(null, null, delegate(bool ok, bool likedKnown, bool isLiked)
             {
-                bool ok = SendSpotifyShortcut(0x12, 0x10, 0x42); // Alt + Shift + B
                 if (onDone != null) onDone(ok);
             });
+        }
+
+        public static void ToggleLikeAsync(string expectedTitle, bool? desiredLiked, Action<bool, bool, bool> onDone)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = false;
+                bool afterKnown = false;
+                bool afterLiked = false;
+
+                lock (_shortcutLock)
+                {
+                    try
+                    {
+                        IntPtr spotifyHwnd = FindSpotifyWindow();
+                        if (spotifyHwnd != IntPtr.Zero && Native.IsWindow(spotifyHwnd))
+                        {
+                            IntPtr prevFg = Native.GetForegroundWindow();
+                            bool alreadyFg = (prevFg == spotifyHwnd);
+                            bool wasMinimized = Native.IsIconic(spotifyHwnd);
+
+                            bool beforeKnown = false;
+                            bool beforeLiked = false;
+                            TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, false, out beforeKnown, out beforeLiked);
+
+                            // If Spotify is already in the exact state the user clicked toward, sync without inverting!
+                            if (desiredLiked.HasValue && beforeKnown && beforeLiked == desiredLiked.Value)
+                            {
+                                ok = true;
+                                afterKnown = true;
+                                afterLiked = beforeLiked;
+                            }
+                            else
+                            {
+                                uint curTid = Native.GetCurrentThreadId();
+                                uint fgPid;
+                                uint fgTid = (prevFg != IntPtr.Zero) ? Native.GetWindowThreadProcessId(prevFg, out fgPid) : 0;
+                                uint spPid;
+                                uint spTid = Native.GetWindowThreadProcessId(spotifyHwnd, out spPid);
+
+                                if (!alreadyFg)
+                                {
+                                    if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, true);
+                                    if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, true);
+                                    try
+                                    {
+                                        if (wasMinimized)
+                                        {
+                                            Native.ShowWindow(spotifyHwnd, Native.SW_RESTORE);
+                                            Thread.Sleep(60);
+                                        }
+                                        Native.SetForegroundWindow(spotifyHwnd);
+                                    }
+                                    finally
+                                    {
+                                        if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, false);
+                                        if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, false);
+                                    }
+                                    Thread.Sleep(50);
+                                }
+
+                                // If Spotify was minimized, Chromium's DOM may have been frozen on an older track;
+                                // give it a brief moment after restore to reflect the live song before toggling!
+                                if (wasMinimized && !beforeKnown)
+                                {
+                                    for (int r = 0; r < 2 && !beforeKnown; r++)
+                                    {
+                                        TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, true, out beforeKnown, out beforeLiked);
+                                        if (!beforeKnown) Thread.Sleep(75);
+                                    }
+                                }
+
+                                if (desiredLiked.HasValue && beforeKnown && beforeLiked == desiredLiked.Value)
+                                {
+                                    // Track was already in the desired state in Spotify — do NOT accidentally toggle it off!
+                                    ok = true;
+                                    afterKnown = true;
+                                    afterLiked = beforeLiked;
+                                }
+                                else
+                                {
+                                    Native.SendKeyCombo(0x12, 0x10, 0x42); // Alt + Shift + B
+                                    ok = true;
+
+                                    if (wasMinimized)
+                                    {
+                                        // While restored, wait briefly for Spotify DOM to reflect toggle before re-minimizing
+                                        int[] waits = new int[] { 80, 90, 110 };
+                                        for (int w = 0; w < waits.Length; w++)
+                                        {
+                                            Thread.Sleep(waits[w]);
+                                            if (TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, true, out afterKnown, out afterLiked) &&
+                                                afterKnown && (!beforeKnown || afterLiked != beforeLiked))
+                                            {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (!alreadyFg)
+                                {
+                                    if (!wasMinimized && !(desiredLiked.HasValue && beforeKnown && beforeLiked == desiredLiked.Value))
+                                    {
+                                        Thread.Sleep(55);
+                                    }
+                                    if (wasMinimized)
+                                    {
+                                        Native.ShowWindow(spotifyHwnd, Native.SW_MINIMIZE);
+                                    }
+                                    if (prevFg != IntPtr.Zero && Native.IsWindow(prevFg))
+                                    {
+                                        uint pPid;
+                                        uint pTid = Native.GetWindowThreadProcessId(prevFg, out pPid);
+                                        if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, true);
+                                        try { Native.SetForegroundWindow(prevFg); }
+                                        finally { if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, false); }
+                                    }
+                                }
+
+                                if (!wasMinimized && !afterKnown)
+                                {
+                                    // Spotify stays readable in background via cached UIA (~0ms per check)
+                                    int[] waits = new int[] { 65, 90, 120, 160 };
+                                    for (int w = 0; w < waits.Length; w++)
+                                    {
+                                        Thread.Sleep(waits[w]);
+                                        if (TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, true, out afterKnown, out afterLiked) &&
+                                            afterKnown && (!beforeKnown || afterLiked != beforeLiked))
+                                        {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        ok = false;
+                    }
+                }
+
+                if (onDone != null) onDone(ok, afterKnown, afterLiked);
+            });
+        }
+
+        /// <summary>
+        /// Reads the real live Liked / Saved state of the currently playing song straight from
+        /// Spotify Desktop's Now Playing Bar via cached Windows UI Automation (~0-4ms repeat cost).
+        /// </summary>
+        public static bool TryReadSpotifyLikeState(IntPtr hwnd, string expectedTitle, bool forceRetry, out bool likedKnown, out bool isLiked)
+        {
+            likedKnown = false;
+            isLiked = false;
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) return false;
+
+            lock (_uiaLock)
+            {
+                try
+                {
+                    AutomationElement widget = EnsureSpotifyNowPlayingWidget(hwnd, forceRetry);
+                    if (widget == null) return false;
+
+                    // Guard against stale DOM during track skips or while Spotify is minimized
+                    if (!string.IsNullOrEmpty(expectedTitle))
+                    {
+                        string widgetName = "";
+                        try { widgetName = widget.Current.Name ?? ""; } catch { }
+                        string needle = expectedTitle.Trim().Replace('\u2019', '\'');
+                        string hay = widgetName.Replace('\u2019', '\'');
+                        if (hay.Length > 0 && needle.Length > 0 &&
+                            hay.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            int cut = Math.Min(needle.Length, 10);
+                            if (cut < 4 || hay.IndexOf(needle.Substring(0, cut), StringComparison.OrdinalIgnoreCase) < 0)
+                            {
+                                return false;
+                            }
+                        }
+                    }
+
+                    Condition condBtns = new OrCondition(
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox));
+
+                    AutomationElementCollection btns = widget.FindAll(TreeScope.Descendants, condBtns);
+                    if (btns == null || btns.Count == 0)
+                    {
+                        // Cached widget may have gone stale after Spotify reload
+                        ClearUiaCache();
+                        return false;
+                    }
+
+                    AutomationElement likeBtn = null;
+                    for (int i = 0; i < btns.Count; i++)
+                    {
+                        AutomationElement b = btns[i];
+                        string cls = "";
+                        string nm = "";
+                        try
+                        {
+                            cls = b.Current.ClassName ?? "";
+                            nm = b.Current.Name ?? "";
+                        }
+                        catch { continue; }
+
+                        if (ContainsIgnoreCase(cls, "coverArt") ||
+                            ContainsIgnoreCase(cls, "spicetify") ||
+                            ContainsIgnoreCase(cls, "SpicyLyrics") ||
+                            ContainsIgnoreCase(cls, "custom") ||
+                            ContainsIgnoreCase(cls, "context-item-link"))
+                        {
+                            continue;
+                        }
+
+                        if (ContainsIgnoreCase(nm, "ausblenden") ||
+                            ContainsIgnoreCase(nm, "hide") ||
+                            ContainsIgnoreCase(nm, "dislike") ||
+                            ContainsIgnoreCase(nm, "ansicht") ||
+                            ContainsIgnoreCase(nm, "expand") ||
+                            ContainsIgnoreCase(nm, "collapse") ||
+                            ContainsIgnoreCase(nm, "miniplayer") ||
+                            ContainsIgnoreCase(nm, "picture-in-picture") ||
+                            ContainsIgnoreCase(nm, "bild-in-bild"))
+                        {
+                            continue;
+                        }
+
+                        if (ContainsIgnoreCase(cls, "addButton") || ContainsIgnoreCase(cls, "heart"))
+                        {
+                            likeBtn = b;
+                            break;
+                        }
+
+                        // In modern Spotify Desktop, the Save/Like button is the rightmost tertiary button in the widget
+                        likeBtn = b;
+                    }
+
+                    if (likeBtn == null) return false;
+
+                    object pat;
+                    if (likeBtn.TryGetCurrentPattern(TogglePattern.Pattern, out pat) && pat is TogglePattern)
+                    {
+                        ToggleState ts = ((TogglePattern)pat).Current.ToggleState;
+                        isLiked = (ts == ToggleState.On);
+                        likedKnown = true;
+                        return true;
+                    }
+
+                    string likeCls = "";
+                    string likeName = "";
+                    try
+                    {
+                        likeCls = likeBtn.Current.ClassName ?? "";
+                        likeName = likeBtn.Current.Name ?? "";
+                    }
+                    catch { return false; }
+
+                    // Primary check: Spotify Encore semantic color class (language-independent & Spicetify-safe)
+                    if (ContainsIgnoreCase(likeCls, "bright-accent") ||
+                        ContainsIgnoreCase(likeCls, "addButton-active") ||
+                        ContainsIgnoreCase(likeCls, "--active"))
+                    {
+                        isLiked = true;
+                        likedKnown = true;
+                        return true;
+                    }
+                    if (ContainsIgnoreCase(likeCls, "subdued"))
+                    {
+                        isLiked = false;
+                        likedKnown = true;
+                        return true;
+                    }
+
+                    // Fallback check: localized button label
+                    if (ContainsIgnoreCase(likeName, "remove") ||
+                        ContainsIgnoreCase(likeName, "entfernen") ||
+                        ContainsIgnoreCase(likeName, "add to playlist") ||
+                        ContainsIgnoreCase(likeName, "zur playlist") ||
+                        ContainsIgnoreCase(likeName, "saved") ||
+                        ContainsIgnoreCase(likeName, "gespeichert"))
+                    {
+                        isLiked = true;
+                        likedKnown = true;
+                        return true;
+                    }
+                    if (ContainsIgnoreCase(likeName, "add to liked") ||
+                        ContainsIgnoreCase(likeName, "zu lieblingssongs") ||
+                        ContainsIgnoreCase(likeName, "save to") ||
+                        ContainsIgnoreCase(likeName, "als lieblingssong") ||
+                        ContainsIgnoreCase(likeName, "speichern"))
+                    {
+                        isLiked = false;
+                        likedKnown = true;
+                        return true;
+                    }
+                }
+                catch (ElementNotAvailableException)
+                {
+                    ClearUiaCache();
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Reads Spotify Desktop's true 3-state Shuffle mode (Off / On / Smart) directly from the
+        /// player-controls Shuffle button via cached Windows UI Automation (~1ms warm).
+        /// </summary>
+        public static bool TryReadSpotifyShuffleState(IntPtr hwnd, bool forceRetry, out ShuffleModeState mode)
+        {
+            mode = ShuffleModeState.Off;
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) return false;
+
+            lock (_uiaLock)
+            {
+                try
+                {
+                    AutomationElement shufBtn = FindSpotifyShuffleButton(hwnd, forceRetry);
+                    if (shufBtn == null) return false;
+                    return ParseSpotifyShuffleButton(shufBtn, out mode);
+                }
+                catch (ElementNotAvailableException)
+                {
+                    ClearUiaCache();
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Invokes Spotify Desktop's actual Shuffle button via UIA InvokePattern (zero focus steal,
+        /// works while minimized, and natively cycles Off -> Shuffle -> Smart Shuffle -> Off), then
+        /// waits briefly for the DOM state to update and returns the verified ShuffleModeState.
+        /// </summary>
+        public static bool TryInvokeSpotifyShuffle(IntPtr hwnd, out ShuffleModeState newMode)
+        {
+            newMode = ShuffleModeState.Off;
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) return false;
+
+            lock (_uiaLock)
+            {
+                try
+                {
+                    AutomationElement shufBtn = FindSpotifyShuffleButton(hwnd, true);
+                    if (shufBtn == null) return false;
+
+                    ShuffleModeState beforeMode;
+                    bool hadBefore = ParseSpotifyShuffleButton(shufBtn, out beforeMode);
+
+                    object pat;
+                    if (!shufBtn.TryGetCurrentPattern(InvokePattern.Pattern, out pat) || !(pat is InvokePattern))
+                    {
+                        return false;
+                    }
+
+                    ((InvokePattern)pat).Invoke();
+
+                    // Smart Shuffle can take ~150-450ms to toggle while Spotify updates the queue/DOM
+                    int[] waits = new int[] { 85, 110, 140, 180, 220 };
+                    for (int w = 0; w < waits.Length; w++)
+                    {
+                        Thread.Sleep(waits[w]);
+                        ShuffleModeState curMode;
+                        if (ParseSpotifyShuffleButton(shufBtn, out curMode))
+                        {
+                            newMode = curMode;
+                            if (!hadBefore || curMode != beforeMode) return true;
+                        }
+                    }
+
+                    // Even if state appeared unchanged, check once more with fresh lookup
+                    AutomationElement refreshed = FindSpotifyShuffleButton(hwnd, true);
+                    if (refreshed != null && ParseSpotifyShuffleButton(refreshed, out newMode))
+                    {
+                        return true;
+                    }
+                    return hadBefore;
+                }
+                catch (ElementNotAvailableException)
+                {
+                    ClearUiaCache();
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        private static AutomationElement FindSpotifyShuffleButton(IntPtr hwnd, bool forceRetry)
+        {
+            if (!EnsureSpotifyNowPlayingBar(hwnd, forceRetry) || _uiaPlayerControls == null) return null;
+
+            Condition condBtns = new OrCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox));
+
+            AutomationElementCollection btns = _uiaPlayerControls.FindAll(TreeScope.Descendants, condBtns);
+            if (btns == null || btns.Count == 0)
+            {
+                ClearUiaCache();
+                return null;
+            }
+
+            // Prefer explicit Shuffle button by accessible name; fall back to button [0] in player-controls
+            for (int i = 0; i < btns.Count; i++)
+            {
+                try
+                {
+                    string nm = btns[i].Current.Name ?? "";
+                    if (ContainsIgnoreCase(nm, "shuffle") ||
+                        ContainsIgnoreCase(nm, "aléatoire") ||
+                        ContainsIgnoreCase(nm, "aleatoria") ||
+                        ContainsIgnoreCase(nm, "casuale") ||
+                        ContainsIgnoreCase(nm, "losow") ||
+                        ContainsIgnoreCase(nm, "シャッフル"))
+                    {
+                        return btns[i];
+                    }
+                }
+                catch { }
+            }
+            return btns[0];
+        }
+
+        private static bool ParseSpotifyShuffleButton(AutomationElement btn, out ShuffleModeState mode)
+        {
+            mode = ShuffleModeState.Off;
+            if (btn == null) return false;
+            string cls = "";
+            string nm = "";
+            try
+            {
+                cls = btn.Current.ClassName ?? "";
+                nm = btn.Current.Name ?? "";
+            }
+            catch { return false; }
+
+            bool isActive = ContainsIgnoreCase(cls, "bright-accent") || ContainsIgnoreCase(cls, "--active");
+            if (!isActive)
+            {
+                if (ContainsIgnoreCase(cls, "subdued"))
+                {
+                    mode = ShuffleModeState.Off;
+                    return true;
+                }
+                object pat;
+                if (btn.TryGetCurrentPattern(TogglePattern.Pattern, out pat) && pat is TogglePattern)
+                {
+                    if (((TogglePattern)pat).Current.ToggleState == ToggleState.Off)
+                    {
+                        mode = ShuffleModeState.Off;
+                        return true;
+                    }
+                    isActive = true;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            // Active: distinguish Smart Shuffle vs Normal Shuffle via accessible button label.
+            // Check disable verbs BEFORE enable verbs (e.g. German "deaktivieren" contains "aktivieren").
+            bool mentionsSmart = ContainsIgnoreCase(nm, "smart") ||
+                                 ContainsIgnoreCase(nm, "intellig") ||
+                                 ContainsIgnoreCase(nm, "スマート");
+            bool isDisableAction = ContainsIgnoreCase(nm, "deaktivier") ||
+                                   ContainsIgnoreCase(nm, "disable") ||
+                                   ContainsIgnoreCase(nm, "turn off") ||
+                                   ContainsIgnoreCase(nm, "désactiv") ||
+                                   ContainsIgnoreCase(nm, "desactiv") ||
+                                   ContainsIgnoreCase(nm, "disattiv") ||
+                                   ContainsIgnoreCase(nm, "wyłącz") ||
+                                   ContainsIgnoreCase(nm, "uitschakel") ||
+                                   ContainsIgnoreCase(nm, "オフ");
+
+            mode = (mentionsSmart && isDisableAction) ? ShuffleModeState.Smart : ShuffleModeState.On;
+            return true;
+        }
+
+        private static void ClearUiaCache()
+        {
+            _uiaNowPlayingBar = null;
+            _uiaNowPlayingWidget = null;
+            _uiaPlayerControls = null;
+            _uiaCachedHwnd = IntPtr.Zero;
+        }
+
+        private static bool EnsureSpotifyNowPlayingBar(IntPtr hwnd, bool forceRetry)
+        {
+            if (_uiaCachedHwnd == hwnd && _uiaNowPlayingBar != null && _uiaNowPlayingWidget != null)
+            {
+                try
+                {
+                    ControlType ct = _uiaNowPlayingWidget.Current.ControlType;
+                    if (ct != null) return true;
+                }
+                catch
+                {
+                    ClearUiaCache();
+                }
+            }
+
+            if (!forceRetry && (DateTime.UtcNow - _uiaLastFailUtc).TotalMilliseconds < 2500.0) return false;
+
+            AutomationElement root = AutomationElement.FromHandle(hwnd);
+            if (root == null) { _uiaLastFailUtc = DateTime.UtcNow; return false; }
+
+            PropertyCondition condDoc = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document);
+            AutomationElement doc = root.FindFirst(TreeScope.Descendants, condDoc);
+            if (doc == null && (_uiaLastWakeHwnd != hwnd || forceRetry))
+            {
+                // Chromium/CEF wakes its UIA tree lazily right after the first accessibility query
+                _uiaLastWakeHwnd = hwnd;
+                Thread.Sleep(140);
+                doc = root.FindFirst(TreeScope.Descendants, condDoc);
+            }
+            if (doc == null) { _uiaLastFailUtc = DateTime.UtcNow; return false; }
+
+            PropertyCondition condGroup = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Group);
+            AutomationElementCollection groups = doc.FindAll(TreeScope.Descendants, condGroup);
+            AutomationElement bar = null;
+            if (groups != null)
+            {
+                for (int i = 0; i < groups.Count; i++)
+                {
+                    try
+                    {
+                        string cls = groups[i].Current.ClassName ?? "";
+                        if (ContainsIgnoreCase(cls, "main-nowPlayingBar-container"))
+                        {
+                            bar = groups[i];
+                            break;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (bar == null) { _uiaLastFailUtc = DateTime.UtcNow; return false; }
+
+            AutomationElement widget = TreeWalker.ControlViewWalker.GetFirstChild(bar);
+            if (widget == null) { _uiaLastFailUtc = DateTime.UtcNow; return false; }
+
+            AutomationElement playerControls = null;
+            AutomationElementCollection barGroups = bar.FindAll(TreeScope.Descendants, condGroup);
+            if (barGroups != null)
+            {
+                for (int i = 0; i < barGroups.Count; i++)
+                {
+                    try
+                    {
+                        string cls = barGroups[i].Current.ClassName ?? "";
+                        if (ContainsIgnoreCase(cls, "player-controls"))
+                        {
+                            playerControls = barGroups[i];
+                            break;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            _uiaCachedHwnd = hwnd;
+            _uiaNowPlayingBar = bar;
+            _uiaNowPlayingWidget = widget;
+            _uiaPlayerControls = playerControls;
+            return true;
+        }
+
+        private static AutomationElement EnsureSpotifyNowPlayingWidget(IntPtr hwnd, bool forceRetry)
+        {
+            return EnsureSpotifyNowPlayingBar(hwnd, forceRetry) ? _uiaNowPlayingWidget : null;
+        }
+
+        private static bool ContainsIgnoreCase(string text, string value)
+        {
+            return !string.IsNullOrEmpty(text) && !string.IsNullOrEmpty(value) &&
+                   text.IndexOf(value, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static bool SendSpotifyShortcut(ushort mod1, ushort mod2, ushort vk)

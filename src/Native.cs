@@ -289,7 +289,12 @@ namespace SpotifyVolumeKnob
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int width, int height, IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
 
+        [DllImport("gdi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr pt);
+
         public const uint SRCCOPY = 0x00CC0020;
+        public const int STRETCH_HALFTONE = 4;
 
         public static bool TryGetLastInputTick(out uint tick)
         {

@@ -151,6 +151,7 @@ namespace SpotifyVolumeKnob
         private RectangleF _hideRect;
         private RectangleF _sensRect;
         private RectangleF _opacityRect;
+        private RectangleF _fsBgOpacityRect;
         private RectangleF _miniScreenRect;
         private float _currentHue = 141f;
 
@@ -166,7 +167,7 @@ namespace SpotifyVolumeKnob
         private string _editingNumId;
         private string _editingNumBuf;
 
-        // Temporary tabs: 4 = Changelog (from clicking version), 5 = What's new (while updating)
+        // Temporary tabs: 5 = Changelog (from clicking version), 6 = What's new (while updating)
         private List<ChangelogEntry> _changelogEntries;
         private bool _changelogRemoteStarted;
         private ChangelogEntry _whatsNewEntry;
@@ -184,6 +185,7 @@ namespace SpotifyVolumeKnob
         private string _pressedId;
         private RectangleF _closeRect;
         private RectangleF _previewBtnRect;
+        private RectangleF _fullscreenBtnRect;
         private readonly Dictionary<string, float> _hoverAnim = new Dictionary<string, float>();
         private readonly Dictionary<string, SpringVal> _hoverSpring = new Dictionary<string, SpringVal>();
         private readonly Dictionary<string, float> _pressAnim = new Dictionary<string, float>();
@@ -221,6 +223,26 @@ namespace SpotifyVolumeKnob
         private AppFont _fontBuiltFamily = (AppFont)(-1);
 
         public event Action HiddenIdle;
+        public event Action FullscreenRequested;
+
+        public Point WindowCenterScreen()
+        {
+            return new Point(
+                _winX + (int)Math.Round(WinW * _dpi * 0.5f),
+                _winY + (int)Math.Round(WinH * _dpi * 0.5f));
+        }
+
+        public void HideImmediatelyForFullscreen()
+        {
+            if (_isRecordingUi)
+            {
+                _isRecordingUi = false;
+                _input.CancelRecording();
+            }
+            _closing = false;
+            _pacer.Stop();
+            if (Visible) Hide();
+        }
 
         internal void ReleaseIdleResources()
         {
@@ -279,6 +301,7 @@ namespace SpotifyVolumeKnob
 
             _closeRect = new RectangleF(Margin + WinW - 44f, Margin + 16f, 28f, 28f);
             _previewBtnRect = new RectangleF(Margin + WinW - 78f, Margin + 16f, 28f, 28f);
+            _fullscreenBtnRect = new RectangleF(Margin + WinW - 112f, Margin + 16f, 28f, 28f);
 
             LoadInitialPosition();
             BuildShadowCache();
@@ -288,15 +311,13 @@ namespace SpotifyVolumeKnob
             _pacer = new FramePacer(this, Native.GetPrimaryRefreshRateHz(), OnTick);
         }
 
-        public void ShowChangelogTab()
+        public void ShowFullscreenTab()
         {
-            EnsureChangelogEntries();
             CommitNumberEdit();
-            _clScrollY = 0f;
-            _clScrollTarget = 0f;
-            if (_activeTab != 4)
+            _whatsNewInstalled = false;
+            if (_activeTab != 3)
             {
-                _activeTab = 4;
+                _activeTab = 3;
                 _tabFade = 0f;
                 _tooltipAnim = 0f;
                 _tooltipText = null;
@@ -304,8 +325,33 @@ namespace SpotifyVolumeKnob
             if (!Visible || _closing)
             {
                 ShowAnimated();
-                _activeTab = 4;
-                _tabIndicator = 4f;
+                _activeTab = 3;
+                _tabIndicator = 3f;
+                _tabFade = 0f;
+            }
+            BringToForegroundSafe();
+            StartLoop();
+            RenderLayered(false);
+        }
+
+        public void ShowChangelogTab()
+        {
+            EnsureChangelogEntries();
+            CommitNumberEdit();
+            _clScrollY = 0f;
+            _clScrollTarget = 0f;
+            if (_activeTab != 5)
+            {
+                _activeTab = 5;
+                _tabFade = 0f;
+                _tooltipAnim = 0f;
+                _tooltipText = null;
+            }
+            if (!Visible || _closing)
+            {
+                ShowAnimated();
+                _activeTab = 5;
+                _tabIndicator = 5f;
                 _tabFade = 0f;
             }
             StartLoop();
@@ -324,9 +370,9 @@ namespace SpotifyVolumeKnob
             if (!Visible || _closing)
             {
                 ShowAnimated();
-                _tabIndicator = 4f;
+                _tabIndicator = 5f;
             }
-            _activeTab = 5;
+            _activeTab = 6;
             _tabFade = 0f;
             _tooltipAnim = 0f;
             _tooltipText = null;
@@ -352,9 +398,9 @@ namespace SpotifyVolumeKnob
             if (!Visible || _closing)
             {
                 ShowAnimated();
-                _tabIndicator = 4f;
+                _tabIndicator = 5f;
             }
-            _activeTab = 5;
+            _activeTab = 6;
             _tabFade = 0f;
             _tooltipAnim = 0f;
             _tooltipText = null;
@@ -388,7 +434,7 @@ namespace SpotifyVolumeKnob
                             match.IsCurrent = true;
                             match.IsIncoming = false;
                             _whatsNewEntry = match;
-                            if (Visible && _activeTab == 5 && !_closing) RenderLayered(false);
+                            if (Visible && _activeTab == 6 && !_closing) RenderLayered(false);
                         }));
                     }
                     catch { }
@@ -427,7 +473,7 @@ namespace SpotifyVolumeKnob
                         {
                             if (IsDisposed || remote == null || remote.Count == 0) return;
                             _changelogEntries = ChangelogData.MergeWithRemote(ChangelogData.GetBuiltInHistory(), remote);
-                            if (Visible && _activeTab == 4 && !_closing) RenderLayered(false);
+                            if (Visible && _activeTab == 5 && !_closing) RenderLayered(false);
                         }));
                     }
                     catch { }
@@ -533,6 +579,13 @@ namespace SpotifyVolumeKnob
             if (e.KeyCode == Keys.Escape && !_isRecordingUi)
             {
                 CloseAnimated();
+            }
+            else if (!_isRecordingUi && _editingNumId == null && (e.KeyCode == Keys.F11 || (e.Control && e.KeyCode == Keys.F)))
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                Action fs = FullscreenRequested;
+                if (fs != null) fs();
             }
         }
 
@@ -887,7 +940,7 @@ namespace SpotifyVolumeKnob
                 if (_openAnim < 1f) stillAnimating = true;
             }
 
-            float targetTabSlot = (_activeTab >= 4) ? 4f : _activeTab;
+            float targetTabSlot = (_activeTab >= 5) ? 5f : _activeTab;
             if (Math.Abs(_tabIndicator - targetTabSlot) > 0.0015f)
             {
                 _tabIndicator = Gfx.Approach(_tabIndicator, targetTabSlot, dt, 20f);
@@ -930,7 +983,7 @@ namespace SpotifyVolumeKnob
             }
             else _clScrollY = _clScrollTarget;
 
-            if (_activeTab == 5 && !_whatsNewInstalled && _updater != null)
+            if (_activeTab == 6 && !_whatsNewInstalled && _updater != null)
             {
                 float targetPct = (_updater.Status == UpdateStatus.Installing) ? 100f : _updater.ProgressPercent;
                 if (Math.Abs(_shownUpdatePct - targetPct) > 0.2f)
@@ -1151,8 +1204,10 @@ namespace SpotifyVolumeKnob
                 else { _miniPillX = tx; _miniPillY = ty; }
             }
 
-            // 11. Help "?" tooltip smooth fade & slide
-            bool wantTip = (_hoveredId != null && _hoveredId.StartsWith("help:") && !string.IsNullOrEmpty(_tooltipText));
+            // 11. Help "?" & header tooltip smooth fade & slide
+            bool wantTip = (_hoveredId != null &&
+                (_hoveredId.StartsWith("help:") || _hoveredId == "fullscreen_hdr") &&
+                !string.IsNullOrEmpty(_tooltipText));
             float tipTgt = wantTip ? 1f : 0f;
             if (Math.Abs(_tooltipAnim - tipTgt) > 0.002f)
             {
@@ -1313,14 +1368,14 @@ namespace SpotifyVolumeKnob
                 TriggerNudge(target, delta > 0 ? 1f : -1f);
                 return;
             }
-            if (_activeTab == 3 && _maxScroll > 0f)
+            if (_activeTab == 4 && _maxScroll > 0f)
             {
                 _scrollTarget -= e.Delta * 0.38f;
                 if (_scrollTarget < 0f) _scrollTarget = 0f;
                 if (_scrollTarget > _maxScroll) _scrollTarget = _maxScroll;
                 StartLoop();
             }
-            else if ((_activeTab == 4 || _activeTab == 5) && _clMaxScroll > 0f)
+            else if ((_activeTab == 5 || _activeTab == 6) && _clMaxScroll > 0f)
             {
                 _clScrollTarget -= e.Delta * 0.42f;
                 if (_clScrollTarget < 0f) _clScrollTarget = 0f;
@@ -1372,14 +1427,22 @@ namespace SpotifyVolumeKnob
 
             if (_closeRect.Contains(pt)) { TriggerClick("close", _closeRect, pt, false); CloseAnimated(); return; }
             if (_previewBtnRect.Contains(pt)) { TriggerClick("preview_hdr", _previewBtnRect, pt, true); _eyeBlink = 1f; _osd.ShowPreview(); return; }
+            if (_fullscreenBtnRect.Contains(pt))
+            {
+                TriggerClick("fullscreen_hdr", _fullscreenBtnRect, pt, true);
+                Action fs = FullscreenRequested;
+                if (fs != null) fs();
+                return;
+            }
 
-            if (_activeTab == 1 || _activeTab == 2)
+            if (_activeTab == 1 || _activeTab == 2 || _activeTab == 3)
             {
                 if (_activeTab == 2 && Gfx.Inset(_hueRect, -6f).Contains(pt)) { _activeDrag = "hue"; Capture = true; StartLoop(); UpdateSliderFromPoint("hue", pt); return; }
                 if (_activeTab == 2 && Gfx.Inset(_sizeRect, -6f).Contains(pt)) { _activeDrag = "size"; Capture = true; StartLoop(); UpdateSliderFromPoint("size", pt); return; }
                 if (_activeTab == 2 && !_settings.AlwaysShowOverlay && Gfx.Inset(_hideRect, -6f).Contains(pt)) { _activeDrag = "hide"; Capture = true; StartLoop(); UpdateSliderFromPoint("hide", pt); return; }
                 if (_activeTab == 2 && Gfx.Inset(_sensRect, -6f).Contains(pt)) { _activeDrag = "sens"; Capture = true; StartLoop(); UpdateSliderFromPoint("sens", pt); return; }
                 if (_activeTab == 2 && _settings.BackgroundMode != OverlayBackgroundMode.Transparent && Gfx.Inset(_opacityRect, -6f).Contains(pt)) { _activeDrag = "opacity"; Capture = true; StartLoop(); UpdateSliderFromPoint("opacity", pt); return; }
+                if (_activeTab == 3 && Gfx.Inset(_fsBgOpacityRect, -6f).Contains(pt)) { _activeDrag = "fsbgopacity"; Capture = true; StartLoop(); UpdateSliderFromPoint("fsbgopacity", pt); return; }
                 if (_activeTab == 1 && _miniScreenRect.Contains(pt))
                 {
                     HitItem snapHit = HitTest(pt);
@@ -1476,7 +1539,8 @@ namespace SpotifyVolumeKnob
             HitItem hit = HitTest(pt);
             string newHover = _closeRect.Contains(pt) ? "close"
                             : (_previewBtnRect.Contains(pt) ? "preview_hdr"
-                            : (hit != null ? hit.Id : null));
+                            : (_fullscreenBtnRect.Contains(pt) ? "fullscreen_hdr"
+                            : (hit != null ? hit.Id : null)));
             if (newHover == null)
             {
                 if (_activeTab == 2)
@@ -1486,6 +1550,10 @@ namespace SpotifyVolumeKnob
                     else if (!_settings.AlwaysShowOverlay && Gfx.Inset(_hideRect, -7f).Contains(pt)) newHover = "slider:hide";
                     else if (Gfx.Inset(_sensRect, -7f).Contains(pt)) newHover = "slider:sens";
                     else if (_settings.BackgroundMode != OverlayBackgroundMode.Transparent && Gfx.Inset(_opacityRect, -7f).Contains(pt)) newHover = "slider:opacity";
+                }
+                else if (_activeTab == 3)
+                {
+                    if (Gfx.Inset(_fsBgOpacityRect, -7f).Contains(pt)) newHover = "slider:fsbgopacity";
                 }
             }
             if (newHover != _hoveredId)
@@ -1497,6 +1565,11 @@ namespace SpotifyVolumeKnob
                 {
                     _tooltipText = (string)hit.Tag;
                     _tooltipAnchor = new PointF(hit.Rect.X + hit.Rect.Width * 0.5f, hit.Rect.Y + 2f);
+                }
+                else if (newHover == "fullscreen_hdr")
+                {
+                    _tooltipText = Lang.T("fs.open.tip");
+                    _tooltipAnchor = new PointF(_fullscreenBtnRect.X + _fullscreenBtnRect.Width * 0.5f, _fullscreenBtnRect.Y + 12f);
                 }
                 StartLoop();
             }
@@ -1609,6 +1682,17 @@ namespace SpotifyVolumeKnob
                     RenderLayered(false);
                 }
             }
+            else if (which == "fsbgopacity")
+            {
+                float t = Gfx.Clamp01((pt.X - _fsBgOpacityRect.X) / Math.Max(1f, _fsBgOpacityRect.Width));
+                int pct = (int)Math.Round((15f + t * 85f) / 5f) * 5;
+                if (pct != _settings.FullscreenBgOpacityPercent)
+                {
+                    _settings.FullscreenBgOpacityPercent = pct;
+                    NotifyChanged();
+                    RenderLayered(false);
+                }
+            }
         }
 
         private void UpdateMiniScreenFromPoint(PointF pt, bool preview)
@@ -1641,7 +1725,7 @@ namespace SpotifyVolumeKnob
                 int idx = (int)hit.Tag;
                 if (idx != _activeTab)
                 {
-                    if (idx < 4) _whatsNewInstalled = false;
+                    if (idx < 5) _whatsNewInstalled = false;
                     _activeTab = idx;
                     _tabFade = 0f;
                     _tooltipAnim = 0f;
@@ -1702,6 +1786,9 @@ namespace SpotifyVolumeKnob
             if (id.StartsWith("ctrlmode:")) { _settings.PlaybackControlsMode = (OverlayRevealMode)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
             if (id.StartsWith("progmode:")) { _settings.SongProgressMode = (OverlayRevealMode)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
             if (id.StartsWith("bgmode:")) { _settings.BackgroundMode = (OverlayBackgroundMode)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
+            if (id.StartsWith("fsstage:")) { _settings.FullscreenMode = (FullscreenStage)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); return; }
+            if (id.StartsWith("fsbg:")) { _settings.FullscreenBackground = (FullscreenBackgroundMode)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); return; }
+            if (id == "btn:fslaunch") { Action fs = FullscreenRequested; if (fs != null) fs(); return; }
             if (id.StartsWith("colormode:")) { _settings.UseCoverColor = (bool)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
             if (id.StartsWith("font:"))
             {
@@ -1935,12 +2022,14 @@ namespace SpotifyVolumeKnob
             string[] titles = new string[]
             {
                 Lang.T("tab.general"), Lang.T("tab.overlay"), Lang.T("tab.style"),
-                Lang.T("tab.controls"), Lang.T("tab.changelog"), Lang.T("tab.whatsnew")
+                Lang.T("tab.fullscreen"), Lang.T("tab.controls"),
+                Lang.T("tab.changelog"), Lang.T("tab.whatsnew")
             };
             int titleIdx = Math.Max(0, Math.Min(titles.Length - 1, _activeTab));
 
             Gfx.DrawCrispText(g, titles[titleIdx], _fPageTitle, Color.FromArgb(255, 244, 244, 246), contentX, card.Y + 16f, _dpi);
 
+            DrawFullscreenHeaderButton(g, _fullscreenBtnRect);
             DrawHeaderIconButton(g, "preview_hdr", _previewBtnRect, false);
             DrawHeaderIconButton(g, "close", _closeRect, true);
 
@@ -1951,8 +2040,9 @@ namespace SpotifyVolumeKnob
             if (_activeTab == 0) DrawGeneralTab(g, body, pageAlpha);
             else if (_activeTab == 1) DrawOverlayTab(g, body, pageAlpha);
             else if (_activeTab == 2) DrawStyleTab(g, body, pageAlpha);
-            else if (_activeTab == 3) DrawControlsTab(g, body, pageAlpha);
-            else if (_activeTab == 4) DrawChangelogTab(g, body, pageAlpha);
+            else if (_activeTab == 3) DrawFullscreenTab(g, body, pageAlpha);
+            else if (_activeTab == 4) DrawControlsTab(g, body, pageAlpha);
+            else if (_activeTab == 5) DrawChangelogTab(g, body, pageAlpha);
             else DrawWhatsNewTab(g, body, pageAlpha);
 
             DrawHelpTooltip(g, card);
@@ -2018,7 +2108,7 @@ namespace SpotifyVolumeKnob
             float navH = 38f;
             float navGap = 5f;
 
-            float tempExtraOffset = (_tabIndicator > 3.01f) ? (Math.Min(1f, _tabIndicator - 3f) * 11f) : 0f;
+            float tempExtraOffset = (_tabIndicator > 4.01f) ? (Math.Min(1f, _tabIndicator - 4f) * 11f) : 0f;
             float indY = navTop + _tabIndicator * (navH + navGap) + tempExtraOffset;
             RectangleF indRect = new RectangleF(navX, indY, navW, navH);
             using (GraphicsPath ip = Gfx.RoundRect(indRect, 8f))
@@ -2028,7 +2118,7 @@ namespace SpotifyVolumeKnob
                 g.FillPath(ib, ip);
                 g.DrawPath(irim, ip);
             }
-            float activeSlot = (_activeTab >= 4) ? 4f : _activeTab;
+            float activeSlot = (_activeTab >= 5) ? 5f : _activeTab;
             float travel = Math.Min(1f, Math.Abs(_tabIndicator - activeSlot));
             float pipH = 18f + travel * 8f;
             float pipY = indRect.Y + (indRect.Height - pipH) * 0.5f;
@@ -2038,8 +2128,12 @@ namespace SpotifyVolumeKnob
                 g.FillPath(pb, pip);
             }
 
-            string[] navLabels = new string[] { Lang.T("tab.general"), Lang.T("tab.overlay"), Lang.T("tab.style"), Lang.T("tab.controls") };
-            for (int i = 0; i < 4; i++)
+            string[] navLabels = new string[]
+            {
+                Lang.T("tab.general"), Lang.T("tab.overlay"), Lang.T("tab.style"),
+                Lang.T("tab.fullscreen"), Lang.T("tab.controls")
+            };
+            for (int i = 0; i < 5; i++)
             {
                 RectangleF nr = new RectangleF(navX, navTop + i * (navH + navGap), navW, navH);
                 string nid = "tab:" + i;
@@ -2075,16 +2169,16 @@ namespace SpotifyVolumeKnob
             }
 
             // Temporary sidebar tab (ONLY visible while viewing Changelog or What's new; vanishes when switching tabs)
-            if (_activeTab == 4 || _activeTab == 5)
+            if (_activeTab == 5 || _activeTab == 6)
             {
-                float sepY = navTop + 4f * (navH + navGap) + 2f;
+                float sepY = navTop + 5f * (navH + navGap) + 2f;
                 using (Pen sp = new Pen(Color.FromArgb(255, 34, 34, 41), 1f))
                     g.DrawLine(sp, navX + 6f, sepY, navX + navW - 6f, sepY);
 
-                RectangleF tr = new RectangleF(navX, navTop + 4f * (navH + navGap) + 11f, navW, navH);
-                string tLabel = (_activeTab == 4) ? Lang.T("tab.changelog") : Lang.T("tab.whatsnew");
-                float activeBlend = Gfx.Clamp01(1f - Math.Abs(_tabIndicator - 4f));
-                Color ic = (_activeTab == 5) ? Gfx.Lerp(Color.FromArgb(255, 180, 184, 196), _accentShown, activeBlend)
+                RectangleF tr = new RectangleF(navX, navTop + 5f * (navH + navGap) + 11f, navW, navH);
+                string tLabel = (_activeTab == 5) ? Lang.T("tab.changelog") : Lang.T("tab.whatsnew");
+                float activeBlend = Gfx.Clamp01(1f - Math.Abs(_tabIndicator - 5f));
+                Color ic = (_activeTab == 6) ? Gfx.Lerp(Color.FromArgb(255, 180, 184, 196), _accentShown, activeBlend)
                                              : Gfx.Lerp(Color.FromArgb(255, 130, 130, 140), Color.White, activeBlend);
                 Color tc = Gfx.Lerp(Color.FromArgb(255, 162, 162, 172), Color.White, activeBlend);
                 DrawNavIcon(g, _activeTab, tr.X + 14f, tr.Y + 10f, ic, 0f);
@@ -2268,14 +2362,27 @@ namespace SpotifyVolumeKnob
                     g.FillEllipse(b, -3.2f, 1.0f, 2.3f, 2.3f);
                     g.Restore(st);
                 }
-                else if (idx == 4)
+                else if (idx == 3)
+                {
+                    // Fullscreen expand-corners icon
+                    float sp = anim * 1.1f;
+                    g.DrawLine(p, x + 2f - sp, y + 5.5f - sp, x + 2f - sp, y + 2f - sp);
+                    g.DrawLine(p, x + 2f - sp, y + 2f - sp, x + 5.5f - sp, y + 2f - sp);
+                    g.DrawLine(p, x + 10.5f + sp, y + 2f - sp, x + 14f + sp, y + 2f - sp);
+                    g.DrawLine(p, x + 14f + sp, y + 2f - sp, x + 14f + sp, y + 5.5f - sp);
+                    g.DrawLine(p, x + 14f + sp, y + 10.5f + sp, x + 14f + sp, y + 14f + sp);
+                    g.DrawLine(p, x + 14f + sp, y + 14f + sp, x + 10.5f + sp, y + 14f + sp);
+                    g.DrawLine(p, x + 5.5f - sp, y + 14f + sp, x + 2f - sp, y + 14f + sp);
+                    g.DrawLine(p, x + 2f - sp, y + 14f + sp, x + 2f - sp, y + 10.5f + sp);
+                }
+                else if (idx == 5)
                 {
                     // Clock/history icon for temporary Changelog tab
                     g.DrawEllipse(p, x + 1f, y + 1f, 14f, 14f);
                     g.DrawLine(p, x + 8f, y + 4.5f, x + 8f, y + 8.3f);
                     g.DrawLine(p, x + 8f, y + 8.3f, x + 11f, y + 10f);
                 }
-                else if (idx == 5)
+                else if (idx == 6)
                 {
                     // 4-point sparkle icon for temporary What's new tab
                     PointF[] sp = new PointF[]
@@ -2304,6 +2411,50 @@ namespace SpotifyVolumeKnob
                     g.FillRectangle(b, x + 11f, y + 5.5f + d1, 1.8f, 1.6f);
                     g.DrawLine(p, x + 4.5f - anim * 0.6f, y + 10.2f, x + 11.5f + anim * 0.6f, y + 10.2f);
                 }
+            }
+        }
+
+        private void DrawFullscreenHeaderButton(Graphics g, RectangleF r)
+        {
+            const string id = "fullscreen_hdr";
+            float hovT = HoverT(id);
+            float hovSp = HoverSpring(id);
+            float pressT = PressT(id);
+            float grow = hovSp * 1.5f - pressT * 1.7f;
+            RectangleF dr = Gfx.Inset(new RectangleF(r.X, r.Y + pressT * 0.6f, r.Width, r.Height), -grow);
+
+            if (hovT > 0.01f)
+            {
+                using (GraphicsPath p = Gfx.RoundRect(dr, 7.5f))
+                using (SolidBrush bg = new SolidBrush(Color.FromArgb((int)(255 * hovT), 39, 39, 47)))
+                {
+                    g.FillPath(bg, p);
+                }
+            }
+            DrawButtonPulses(g, id, dr, 7.5f, 1f);
+
+            float cx = dr.X + dr.Width * 0.5f;
+            float cy = dr.Y + dr.Height * 0.5f;
+            float spread = 4.5f + hovSp * 1.0f - pressT * 0.7f;
+            float arm = 2.8f;
+            Color strokeCol = Gfx.Lerp(Color.FromArgb(255, 148, 148, 158), Color.White, hovT);
+            using (Pen pen = new Pen(strokeCol, 1.45f))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                // 4 outward fullscreen expand corners
+                g.DrawLine(pen, cx - spread, cy - spread + arm, cx - spread, cy - spread);
+                g.DrawLine(pen, cx - spread, cy - spread, cx - spread + arm, cy - spread);
+
+                g.DrawLine(pen, cx + spread - arm, cy - spread, cx + spread, cy - spread);
+                g.DrawLine(pen, cx + spread, cy - spread, cx + spread, cy - spread + arm);
+
+                g.DrawLine(pen, cx + spread, cy + spread - arm, cx + spread, cy + spread);
+                g.DrawLine(pen, cx + spread, cy + spread, cx + spread - arm, cy + spread);
+
+                g.DrawLine(pen, cx - spread + arm, cy + spread, cx - spread, cy + spread);
+                g.DrawLine(pen, cx - spread, cy + spread, cx - spread, cy + spread - arm);
             }
         }
 
@@ -2680,6 +2831,163 @@ namespace SpotifyVolumeKnob
             {
                 Gfx.DrawScaledText(g, "?", _fBadge, qText, qCircle, _dpi, csf, 1f + qSp * 0.16f);
             }
+        }
+
+        private void DrawFullscreenTab(Graphics g, RectangleF body, float a)
+        {
+            float gap = 12f;
+            float y = body.Y;
+
+            // 1. FULLSCREEN VIEW — Cover | Vinyl | Ambient gliding segmented selector
+            RectangleF cStage = new RectangleF(body.X, y, body.Width, HdrH + 62f);
+            LiquidGlass.DrawBentoCard(g, cStage, 10f, a);
+            DrawCardHeader(g, cStage, Lang.T("sec.fs.stage"), a);
+
+            RectangleF stageTrack = new RectangleF(cStage.X + 16f, cStage.Y + HdrH + 12f, cStage.Width - 32f, 38f);
+            int stageIdx = (int)_settings.FullscreenMode;
+            if (stageIdx < 0 || stageIdx > 2) stageIdx = 0;
+            DrawSegmentedGroup(g, stageTrack,
+                new string[] { "fsstage:Cover", "fsstage:Vinyl", "fsstage:Ambient" },
+                new string[] { Lang.T("fs.stage.cover"), Lang.T("fs.stage.vinyl"), Lang.T("fs.stage.ambient") },
+                new object[] { FullscreenStage.Cover, FullscreenStage.Vinyl, FullscreenStage.Ambient },
+                stageIdx, a);
+
+            y = cStage.Bottom + gap;
+
+            // 2. ALBUM ARTWORK BACKGROUND — 3 choosable artwork modes (1: Artwork, 2: Spinning, 3: Atmospheric) + Intensity slider
+            float optRowH = 56f;
+            float optGap = 6f;
+            float wellPad = 6f;
+            float wellH = wellPad * 2f + 3f * optRowH + 2f * optGap;
+            float sliderAreaH = 66f;
+            RectangleF cBg = new RectangleF(body.X, y, body.Width, HdrH + 12f + wellH + 12f + sliderAreaH);
+            LiquidGlass.DrawBentoCard(g, cBg, 10f, a);
+            DrawCardHeader(g, cBg, Lang.T("sec.fs.bg"), a);
+
+            RectangleF bgWell = new RectangleF(cBg.X + 16f, cBg.Y + HdrH + 12f, cBg.Width - 32f, wellH);
+            LiquidGlass.DrawRecessedWell(g, bgWell, 8f, a);
+
+            FullscreenBackgroundMode[] bgModes = new FullscreenBackgroundMode[]
+            {
+                FullscreenBackgroundMode.Artwork,
+                FullscreenBackgroundMode.Spinning,
+                FullscreenBackgroundMode.Atmospheric
+            };
+            string[] bgTitles = new string[]
+            {
+                Lang.T("fs.bg.artwork"),
+                Lang.T("fs.bg.spinning"),
+                Lang.T("fs.bg.atmospheric")
+            };
+            string[] bgSubs = new string[]
+            {
+                Lang.T("fs.bg.artwork.sub"),
+                Lang.T("fs.bg.spinning.sub"),
+                Lang.T("fs.bg.atmospheric.sub")
+            };
+
+            for (int i = 0; i < 3; i++)
+            {
+                RectangleF r = new RectangleF(bgWell.X + wellPad, bgWell.Y + wellPad + i * (optRowH + optGap), bgWell.Width - wellPad * 2f, optRowH);
+                string id = "fsbg:" + bgModes[i].ToString();
+                bool sel = (_settings.FullscreenBackground == bgModes[i]);
+                _hits.Add(new HitItem(id, r, bgModes[i]));
+
+                float hovT = HoverT(id);
+                float pressT = PressT(id);
+                RectangleF dr = Gfx.Inset(r, pressT * 1.1f);
+
+                Color fillCol = sel
+                    ? Color.FromArgb((int)(255 * a), 34, 34, 42)
+                    : Gfx.A(Gfx.Lerp(Color.FromArgb(255, 22, 22, 27), Color.FromArgb(255, 29, 29, 36), hovT), a);
+                Color rimCol = sel
+                    ? Gfx.A(Gfx.Lerp(_accentShown, Color.White, 0.16f), a * 0.85f)
+                    : Gfx.A(Gfx.Lerp(Color.FromArgb(255, 40, 40, 48), Color.FromArgb(255, 62, 62, 74), hovT), a);
+
+                using (GraphicsPath rp = Gfx.RoundRect(dr, 7f))
+                using (SolidBrush fb = new SolidBrush(fillCol))
+                using (Pen rpen = new Pen(rimCol, sel ? 1.25f : 1f))
+                {
+                    g.FillPath(fb, rp);
+                    g.DrawPath(rpen, rp);
+                }
+                DrawButtonPulses(g, id, dr, 7f, a);
+
+                float icx = dr.X + 24f;
+                float icy = dr.Y + dr.Height * 0.5f;
+                Color icCol = sel ? _accentShown : Gfx.Lerp(Color.FromArgb(255, 134, 138, 152), Color.White, hovT);
+                using (Pen ip = new Pen(Gfx.A(icCol, a), 1.45f))
+                using (SolidBrush ib = new SolidBrush(Gfx.A(icCol, a)))
+                {
+                    ip.StartCap = LineCap.Round; ip.EndCap = LineCap.Round;
+                    if (i == 0)
+                    {
+                        using (GraphicsPath fr = Gfx.RoundRect(new RectangleF(icx - 8f, icy - 8f, 16f, 16f), 3f))
+                            g.DrawPath(ip, fr);
+                        g.FillEllipse(ib, icx - 2.6f, icy - 2.6f, 5.2f, 5.2f);
+                    }
+                    else if (i == 1)
+                    {
+                        g.DrawArc(ip, icx - 8f, icy - 8f, 16f, 16f, -35, 240);
+                        g.DrawArc(ip, icx - 4.5f, icy - 4.5f, 9f, 9f, 145, 210);
+                        g.FillEllipse(ib, icx - 1.7f, icy - 1.7f, 3.4f, 3.4f);
+                    }
+                    else
+                    {
+                        using (SolidBrush soft = new SolidBrush(Gfx.WithA(icCol, Gfx.Clamp((int)(64 * a), 0, 255))))
+                            g.FillEllipse(soft, icx - 9f, icy - 9f, 18f, 18f);
+                        using (SolidBrush mid = new SolidBrush(Gfx.WithA(icCol, Gfx.Clamp((int)(128 * a), 0, 255))))
+                            g.FillEllipse(mid, icx - 5.5f, icy - 5.5f, 11f, 11f);
+                        g.FillEllipse(ib, icx - 2.4f, icy - 2.4f, 4.8f, 4.8f);
+                    }
+                }
+
+                float tx = dr.X + 46f;
+                float tw = dr.Width - 82f;
+                Color tCol = Gfx.A(sel ? Color.White : Gfx.Lerp(Color.FromArgb(255, 224, 226, 234), Color.White, hovT), a);
+                Color sCol = Gfx.A(Color.FromArgb(255, 142, 146, 160), a);
+                Gfx.DrawCrispText(g, bgTitles[i], _fLabel, tCol, tx, dr.Y + 10f, _dpi);
+                using (StringFormat clip = new StringFormat(StringFormatFlags.NoWrap))
+                {
+                    clip.Trimming = StringTrimming.EllipsisCharacter;
+                    Gfx.DrawCrispText(g, bgSubs[i], _fSub, sCol, new RectangleF(tx, dr.Y + 30f, tw, 18f), _dpi, clip);
+                }
+
+                float rcx = dr.Right - 20f;
+                float rcy = dr.Y + dr.Height * 0.5f;
+                if (sel)
+                {
+                    using (SolidBrush halo = new SolidBrush(Gfx.WithA(_accentShown, Gfx.Clamp((int)(62 * a), 0, 255))))
+                        g.FillEllipse(halo, rcx - 8f, rcy - 8f, 16f, 16f);
+                    using (SolidBrush dot = new SolidBrush(Gfx.A(_accentShown, a)))
+                        g.FillEllipse(dot, rcx - 4.2f, rcy - 4.2f, 8.4f, 8.4f);
+                }
+                else
+                {
+                    using (Pen ring = new Pen(Gfx.A(Color.FromArgb(255, 76, 78, 92), a), 1.35f))
+                        g.DrawEllipse(ring, rcx - 4.5f, rcy - 4.5f, 9f, 9f);
+                }
+            }
+
+            float slTop = bgWell.Bottom + 14f;
+            DrawDivider(g, cBg.X + 16f, slTop - 6f, cBg.Width - 32f, a);
+            Gfx.DrawCrispText(g, Lang.T("lbl.fs.bgopacity"), _fLabel, Color.FromArgb((int)(255 * a), 232, 234, 240), cBg.X + 16f, slTop + 4f, _dpi);
+            string opTxt = _settings.FullscreenBgOpacityPercent.ToString() + "%";
+            using (StringFormat rsf = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                rsf.Alignment = StringAlignment.Far;
+                rsf.LineAlignment = StringAlignment.Center;
+                Gfx.DrawCrispText(g, opTxt, _fPill, Color.FromArgb((int)(255 * a), 192, 196, 210),
+                    new RectangleF(cBg.Right - 72f, slTop + 3f, 56f, 20f), _dpi, rsf);
+            }
+            _fsBgOpacityRect = new RectangleF(cBg.X + 16f, slTop + 34f, cBg.Width - 32f, 6f);
+            float opT = (_settings.FullscreenBgOpacityPercent - 15f) / 85f;
+            DrawSlider(g, "slider:fsbgopacity", _fsBgOpacityRect, opT, a);
+
+            y = cBg.Bottom + gap;
+
+            // 3. Clean Launch Fullscreen action pill
+            DrawPill(g, "btn:fslaunch", new RectangleF(body.X, y, body.Width, 40f), Lang.T("btn.fs.launch"), false, true, a, null);
         }
 
         private void DrawStyleTab(Graphics g, RectangleF body, float a)

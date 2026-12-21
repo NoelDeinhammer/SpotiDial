@@ -64,6 +64,7 @@ namespace SpotifyVolumeKnob
             Add("sub.appearance", "Glass style, cover & placement", "Glas-Stil, Cover & Position");
             Add("tab.overlay", "Overlay", "Overlay");
             Add("tab.style", "Style", "Stil");
+            Add("tab.fullscreen", "Fullscreen", "Vollbild");
             Add("sub.overlay", "What shows up, and for how long", "Was erscheint und wie lange");
             Add("sub.style", "Look, color & placement", "Look, Farbe & Position");
             Add("sec.display", "DISPLAY", "ANZEIGE");
@@ -231,6 +232,7 @@ namespace SpotifyVolumeKnob
 
             Add("tray.header", "Spotify Volume  ·  hold {0}", "Spotify-Lautstärke  ·  halte {0}");
             Add("tray.settings", "Open settings…", "Einstellungen öffnen…");
+            Add("tray.fullscreen", "Fullscreen mode (F11)", "Vollbildmodus (F11)");
             Add("tray.move", "Move overlay…", "Overlay verschieben…");
             Add("tray.preview", "Preview overlay", "Overlay-Vorschau");
             Add("tray.reload", "Reload hotkeys", "Hotkeys neu laden");
@@ -295,6 +297,32 @@ namespace SpotifyVolumeKnob
             Add("cl.updated.badge", "UPDATED", "AKTUALISIERT");
             Add("cl.installed", "Installed successfully", "Erfolgreich installiert");
             Add("cl.allset", "You're all set", "Alles bereit");
+
+            Add("fs.open.tip", "Fullscreen (F11)", "Vollbild (F11)");
+            Add("fs.idle.sub", "Play a track in Spotify to begin", "Spiele einen Song in Spotify ab");
+            Add("fs.stage.cover", "Cover", "Cover");
+            Add("fs.stage.vinyl", "Vinyl", "Vinyl");
+            Add("fs.stage.ambient", "Ambient", "Ambient");
+
+            Add("sec.fs.stage", "FULLSCREEN VIEW", "VOLLBILD-ANSICHT");
+            Add("sec.fs.bg", "ALBUM ARTWORK BACKGROUND", "ALBUM-COVER HINTERGRUND");
+            Add("fs.bg.artwork", "Album Artwork", "Album-Cover");
+            Add("fs.bg.artwork.sub", "Use the current album artwork as the background", "Aktuelles Album-Cover direkt als Hintergrund nutzen");
+            Add("fs.bg.spinning", "Spinning Cover", "Rotierendes Cover");
+            Add("fs.bg.spinning.sub", "Subtly spin the blurred album cover smoothly in the background", "Weichgezeichnetes Cover sanft im Hintergrund drehen");
+            Add("fs.bg.atmospheric", "Atmospheric Blur", "Atmosphärischer Blur");
+            Add("fs.bg.atmospheric.sub", "Partially transparent artwork with strong blur for a soft atmospheric backdrop", "Leicht transparentes Cover mit starkem Blur für weiche Atmosphäre");
+            Add("lbl.fs.bgopacity", "Backdrop intensity", "Hintergrund-Intensität");
+            Add("btn.fs.launch", "Open Fullscreen (F11)", "Vollbild öffnen (F11)");
+
+            Add("ctx.overlay.title", "Overlay", "Overlay");
+            Add("ctx.fs.title", "Fullscreen Quick Settings", "Vollbild-Schnelleinstellungen");
+            Add("ctx.fs.open", "Open Fullscreen (F11)", "Vollbild öffnen (F11)");
+            Add("ctx.fs.quick", "Fullscreen Quick Settings…", "Vollbild-Schnelleinstellungen…");
+            Add("ctx.fs.settings", "All Fullscreen settings…", "Alle Vollbild-Einstellungen…");
+            Add("ctx.fs.exit", "Exit Fullscreen", "Vollbild beenden");
+            Add("ctx.always", "Always on", "Immer an");
+            Add("ctx.clickthrough", "Click-through", "Klicks durchlassen");
         }
 
         public static string ActionName(ActionKind a)

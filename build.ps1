@@ -98,6 +98,7 @@ $sources = @(
     (Join-Path $root "src\InputHooks.cs"),
     (Join-Path $root "src\Gfx.cs"),
     (Join-Path $root "src\VolumeOsdForm.cs"),
+    (Join-Path $root "src\FullscreenForm.cs"),
     (Join-Path $root "src\TrayMenuForm.cs"),
     (Join-Path $root "src\SettingsForm.cs"),
     (Join-Path $root "src\Settings.cs"),
@@ -133,6 +134,8 @@ $fontResources = @(
     /r:System.Windows.Forms.dll `
     /r:"$fw\System.Runtime.dll" `
     /r:"$fw\System.Runtime.InteropServices.WindowsRuntime.dll" `
+    /r:"$fw\WPF\UIAutomationClient.dll" `
+    /r:"$fw\WPF\UIAutomationTypes.dll" `
     /r:"$winmd\Windows.Foundation.winmd" `
     /r:"$winmd\Windows.Media.winmd" `
     /r:"$winmd\Windows.Storage.winmd" `

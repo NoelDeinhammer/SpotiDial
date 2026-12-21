@@ -11,6 +11,7 @@ namespace SpotifyVolumeKnob
     {
         Action,
         Toggle,
+        Radio,
         Update,
         Danger
     }
@@ -229,9 +230,19 @@ namespace SpotifyVolumeKnob
             Rectangle wa = scr.WorkingArea;
             int gap = (int)Math.Round(6f * _dpi);
 
-            // Prefer popping upward-left from tray cursor, clamped cleanly inside working area
-            int px = screenPt.X - mw + (int)Math.Round(10f * _dpi);
-            int py = screenPt.Y - mh - gap;
+            // Prefer popping downward-right if cursor is in upper half of screen, upward-left near tray
+            int px, py;
+            if (screenPt.Y < wa.Top + wa.Height * 0.55f)
+            {
+                px = screenPt.X + gap;
+                py = screenPt.Y + gap;
+                if (px + mw > wa.Right - gap) px = screenPt.X - mw - gap;
+            }
+            else
+            {
+                px = screenPt.X - mw + (int)Math.Round(10f * _dpi);
+                py = screenPt.Y - mh - gap;
+            }
 
             if (px + mw > wa.Right - gap) px = wa.Right - mw - gap;
             if (px < wa.Left + gap) px = wa.Left + gap;
@@ -482,7 +493,7 @@ namespace SpotifyVolumeKnob
 
                         DrawIcon(g, entry.Icon, r.X + 9f, r.Y + (r.Height - 13f) * 0.5f, iconCol);
 
-                        float rightReserve = (entry.Kind == TrayMenuItemKind.Toggle) ? 54f : (isUpdate ? 20f : 10f);
+                        float rightReserve = (entry.Kind == TrayMenuItemKind.Toggle) ? 54f : ((isUpdate || entry.Kind == TrayMenuItemKind.Radio) ? 26f : 10f);
                         RectangleF textRect = new RectangleF(r.X + 30f, r.Y, r.Width - 30f - rightReserve, r.Height);
                         Font f = (entry.Primary || isUpdate) ? _fItemMed : _fItem;
                         using (StringFormat sf = LeftMidFormat())
@@ -542,6 +553,24 @@ namespace SpotifyVolumeKnob
                                 g.Restore(tst);
                                 Color rCol = entry.Checked ? Gfx.Lighten(_accent, 0.18f) : Color.FromArgb(255, 56, 56, 68);
                                 using (Pen rp = new Pen(Gfx.WithA(rCol, entry.Checked ? 175 : 255), 1f)) g.DrawPath(rp, tp);
+                            }
+                        }
+                        else if (entry.Kind == TrayMenuItemKind.Radio)
+                        {
+                            float dotR = 3.5f;
+                            float dcx = r.Right - 14f;
+                            float dcy = r.Y + r.Height * 0.5f;
+                            if (entry.Checked)
+                            {
+                                using (SolidBrush halo = new SolidBrush(Gfx.WithA(_accent, 64)))
+                                    g.FillEllipse(halo, dcx - dotR * 1.8f, dcy - dotR * 1.8f, dotR * 3.6f, dotR * 3.6f);
+                                using (SolidBrush db = new SolidBrush(_accent))
+                                    g.FillEllipse(db, dcx - dotR, dcy - dotR, dotR * 2f, dotR * 2f);
+                            }
+                            else
+                            {
+                                using (Pen rp = new Pen(Color.FromArgb(255, 68, 68, 82), 1.15f))
+                                    g.DrawEllipse(rp, dcx - dotR, dcy - dotR, dotR * 2f, dotR * 2f);
                             }
                         }
                         else if (isUpdate)
@@ -605,6 +634,49 @@ namespace SpotifyVolumeKnob
                     g.DrawArc(p, x + 0.5f, y + 2.8f, 12f, 7.4f, 200, 140);
                     g.DrawArc(p, x + 0.5f, y + 2.4f, 12f, 7.4f, 20, 140);
                     g.FillEllipse(b, cx - 1.7f, cy - 1.7f, 3.4f, 3.4f);
+                }
+                else if (kind == "fullscreen")
+                {
+                    g.DrawLine(p, x + 1.5f, y + 4.5f, x + 1.5f, y + 1.5f);
+                    g.DrawLine(p, x + 1.5f, y + 1.5f, x + 4.5f, y + 1.5f);
+                    g.DrawLine(p, x + 8.5f, y + 1.5f, x + 11.5f, y + 1.5f);
+                    g.DrawLine(p, x + 11.5f, y + 1.5f, x + 11.5f, y + 4.5f);
+                    g.DrawLine(p, x + 11.5f, y + 8.5f, x + 11.5f, y + 11.5f);
+                    g.DrawLine(p, x + 11.5f, y + 11.5f, x + 8.5f, y + 11.5f);
+                    g.DrawLine(p, x + 4.5f, y + 11.5f, x + 1.5f, y + 11.5f);
+                    g.DrawLine(p, x + 1.5f, y + 11.5f, x + 1.5f, y + 8.5f);
+                }
+                else if (kind == "vinyl")
+                {
+                    g.DrawEllipse(p, x + 1.2f, y + 1.2f, 10.6f, 10.6f);
+                    g.FillEllipse(b, x + 4.9f, y + 4.9f, 3.2f, 3.2f);
+                }
+                else if (kind == "cover")
+                {
+                    using (GraphicsPath rp = Gfx.RoundRect(new RectangleF(x + 1.5f, y + 1.5f, 10f, 10f), 2.2f))
+                        g.DrawPath(p, rp);
+                    g.FillEllipse(b, x + 4.6f, y + 4.6f, 3.8f, 3.8f);
+                }
+                else if (kind == "ambient")
+                {
+                    g.DrawArc(p, x + 1.2f, y + 3.2f, 5.4f, 6.6f, 180, 180);
+                    g.DrawArc(p, x + 6.4f, y + 3.2f, 5.4f, 6.6f, 0, 180);
+                }
+                else if (kind == "backdrop")
+                {
+                    g.DrawEllipse(p, x + 1.5f, y + 1.5f, 10f, 10f);
+                    g.DrawArc(p, x + 3.8f, y + 3.8f, 5.4f, 5.4f, -45, 220);
+                }
+                else if (kind == "pin")
+                {
+                    g.DrawEllipse(p, x + 2.5f, y + 1.5f, 8f, 8f);
+                    g.DrawLine(p, x + 6.5f, y + 9.5f, x + 6.5f, y + 12.2f);
+                }
+                else if (kind == "clickthrough")
+                {
+                    g.DrawLine(p, x + 2.2f, y + 2.0f, x + 10.8f, y + 10.8f);
+                    g.DrawLine(p, x + 2.2f, y + 2.0f, x + 6.8f, y + 3.4f);
+                    g.DrawLine(p, x + 2.2f, y + 2.0f, x + 3.6f, y + 6.6f);
                 }
                 else if (kind == "reload")
                 {

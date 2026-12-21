@@ -290,6 +290,24 @@ namespace SpotifyVolumeKnob
             Version curVer = AppUpdater.CurrentVersion;
             List<ChangelogEntry> list = new List<ChangelogEntry>();
 
+            Add(list, "v3.3.0", "2026-12-22",
+                de ? "Fullscreen-Studio (Test), Cover-Hintergründe & Live-Sync" : "Fullscreen Studio (Test), Artwork Backdrops & Live Sync",
+                de ? new string[]
+                {
+                    "Neues Vollbild-Now-Playing-Studio (F11 / Strg+F) mit 3 Ansichten: Cover, Vinyl & Ambient",
+                    "Eigener Vollbild-Tab in den Einstellungen mit 3 Cover-Hintergründen (Cover, Drehend, Atmosphärisch) & Intensität",
+                    "Rechtsklick-Menü auf dem Overlay mit Vollbild-Schnelleinstellungen (deaktiviert bei Click-Through)",
+                    "Nahtlose endlose Vinyl-Rotation, hochauflösende Cover & weichere 128/240-Punkt-Waveforms",
+                    "Echter Zwei-Wege-Sync für Lieblingssongs (Herz) & 3-Stufen Smart Shuffle direkt mit Spotify"
+                } : new string[]
+                {
+                    "New Fullscreen Now-Playing studio (F11 / Ctrl+F) with 3 minimal stages: Cover, Vinyl & Ambient",
+                    "Dedicated Fullscreen settings tab with 3 album artwork backdrops (Artwork, Spinning, Atmospheric) & intensity slider",
+                    "Overlay right-click context menu with Fullscreen Quick Settings (strictly disabled when Click-through is ON)",
+                    "Seamless continuous Vinyl rotation, hi-res album art & smoother 128/240-point audio waveforms",
+                    "Live two-way Spotify sync for Liked Songs (Heart) & real 3-state Smart Shuffle without stealing focus"
+                }, curVer);
+
             Add(list, "v3.2.2", "2026-12-21",
                 de ? "Scrollende Songtitel & kompaktere Overlay-Einstellungen" : "Scrolling Song Titles & Bundled Overlay Settings",
                 de ? new string[]
