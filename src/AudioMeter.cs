@@ -50,6 +50,7 @@ namespace SpotifyVolumeKnob
         private volatile bool _captureOk;
         private long _lastSignalTick;
         private float _peakEnv = 0.045f;
+        private float _waveRefEnv = 0.008f;
         private Thread _thread;
 
         public AudioReactiveMeter()
@@ -115,6 +116,7 @@ namespace SpotifyVolumeKnob
                     _midSmooth = 0f;
                     _trebleSmooth = 0f;
                     _energySmooth = 0f;
+                    _waveRefEnv = 0.008f;
                 }
             }
         }
@@ -442,10 +444,23 @@ namespace SpotifyVolumeKnob
                 else trebleAcc += boosted;
             }
 
-            float tgtBass = bassAcc / 7f;
-            float tgtMid = midAcc / 9f;
-            float tgtTreble = trebleAcc / 8f;
-            float tgtEnergy = (sumAcc / SpectrumBands) * 0.55f + maxBand * 0.45f;
+            // Auto-calibrated slow-ceiling loudness tracker so Waveform works at ANY Windows master volume
+            // (even rms=0.002 on low system volume!) while keeping huge quiet-to-loud dynamic contrast!
+            float instSig = rms * 0.60f + absMax * 0.40f;
+            if (instSig > _waveRefEnv) _waveRefEnv = _waveRefEnv * 0.88f + instSig * 0.12f;
+            else _waveRefEnv = Math.Max(0.0012f, _waveRefEnv * 0.9965f); // slow ~6s ceiling decay preserves beat & verse contrast
+
+            float sensGain = 0.42f + 0.48f * sens; // 50%->0.66, 150%->1.14, 300%->1.86
+            float rel = (instSig / Math.Max(0.0006f, _waveRefEnv)) * sensGain;
+            // Gate quiet background and expand peaks so quiet parts stay small/slow and loud beats rocket up!
+            float gated = Math.Max(0f, Math.Min(1f, (rel - 0.24f) / 0.76f));
+            float dynLoud = (float)Math.Pow(gated, 1.85);
+
+            float dynScale = 0.08f + 0.92f * dynLoud;
+            float tgtBass = (bassAcc / 7f) * dynScale;
+            float tgtMid = (midAcc / 9f) * dynScale;
+            float tgtTreble = (trebleAcc / 8f) * dynScale;
+            float tgtEnergy = dynLoud;
 
             lock (_lock)
             {
@@ -455,11 +470,11 @@ namespace SpotifyVolumeKnob
                     float tgt = _bandWork[b];
                     _spectrum[b] = tgt > cur ? (cur + (tgt - cur) * 0.45f) : (cur + (tgt - cur) * 0.18f);
                 }
-                // Extra silky smoothing for the fluid Waveform silk ribbon (zero jitter/shaking!)
-                _bassSmooth = tgtBass > _bassSmooth ? (_bassSmooth + (tgtBass - _bassSmooth) * 0.24f) : (_bassSmooth + (tgtBass - _bassSmooth) * 0.085f);
-                _midSmooth = tgtMid > _midSmooth ? (_midSmooth + (tgtMid - _midSmooth) * 0.22f) : (_midSmooth + (tgtMid - _midSmooth) * 0.080f);
-                _trebleSmooth = tgtTreble > _trebleSmooth ? (_trebleSmooth + (tgtTreble - _trebleSmooth) * 0.20f) : (_trebleSmooth + (tgtTreble - _trebleSmooth) * 0.075f);
-                _energySmooth = tgtEnergy > _energySmooth ? (_energySmooth + (tgtEnergy - _energySmooth) * 0.22f) : (_energySmooth + (tgtEnergy - _energySmooth) * 0.080f);
+                // Punchy yet silky Waveform dynamics: rockets up fast on loud beats, glides smoothly down on quiet gaps
+                _bassSmooth = tgtBass > _bassSmooth ? (_bassSmooth + (tgtBass - _bassSmooth) * 0.56f) : (_bassSmooth + (tgtBass - _bassSmooth) * 0.18f);
+                _midSmooth = tgtMid > _midSmooth ? (_midSmooth + (tgtMid - _midSmooth) * 0.50f) : (_midSmooth + (tgtMid - _midSmooth) * 0.16f);
+                _trebleSmooth = tgtTreble > _trebleSmooth ? (_trebleSmooth + (tgtTreble - _trebleSmooth) * 0.44f) : (_trebleSmooth + (tgtTreble - _trebleSmooth) * 0.15f);
+                _energySmooth = tgtEnergy > _energySmooth ? (_energySmooth + (tgtEnergy - _energySmooth) * 0.62f) : (_energySmooth + (tgtEnergy - _energySmooth) * 0.19f);
             }
         }
 

@@ -290,6 +290,24 @@ namespace SpotifyVolumeKnob
             Version curVer = AppUpdater.CurrentVersion;
             List<ChangelogEntry> list = new List<ChangelogEntry>();
 
+            Add(list, "v3.2.0", "2026-12-21",
+                de ? "3 Retro-Layouts, Smart Shuffle & Wave-Upgrade" : "3 Retro Layouts, Smart Shuffle & Wave Upgrade",
+                de ? new string[]
+                {
+                    "Kassettendeck-Overlay mit Auswurf-/Einlege-Animation, drehenden Spulen & Studio-Fader",
+                    "Split-Flap-Display mit 3D-Klapp-Cover, schnellem Titel-Flip & eigenen Lautstärke-Ziffern",
+                    "Hi-Fi-Receiver mit VFD-Scan-Wipe, animierter L/R-LED-Anzeige & drehbarem Metall-Regler",
+                    "Smart Shuffle (3-Stufen-Zyklus mit Sparkle-Icon) im Shuffle-Button der Extra-Steuerung",
+                    "Dynamischere Wave-Animation (klein & ruhig bei leiser, hoch & schnell bei lauter Musik) & 5-Min.-Update-Check"
+                } : new string[]
+                {
+                    "Cassette Deck overlay with eject/reload track-skip animation, spinning reels & studio fader",
+                    "Split-Flap Display with 3D flipping album art, rapid title cascade & independent volume digits",
+                    "Hi-Fi Receiver with VFD scan-wipe, volume-driven stereo LED peak-hold & draggable rotary knob",
+                    "Smart Shuffle 3-state cycling (Off → Shuffle → Smart Shuffle ✦) in the extra controls bar",
+                    "Expanded Wave quiet-to-loud dynamics & faster 5-minute update checks with clickable release notifications"
+                }, curVer);
+
             Add(list, "v3.1.0", "2026-12-20",
                 de ? "Hintergrund-Stile, Live-Blur & Shutter-Schalter" : "Background Modes, Live Blur & Shutter Switches",
                 de ? new string[]

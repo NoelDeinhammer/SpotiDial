@@ -78,6 +78,7 @@ namespace SpotifyVolumeKnob
         private double _lastTimelinePollMs = -10000;
         private bool _timelinePollBusy;
         private PlaybackExtrasState _extras;
+        private int _shuffleReqGen;
         private double _lastExtrasPollMs = -10000;
         private bool _extrasPollBusy;
         private readonly HashSet<string> _likedTracks = new HashSet<string>(StringComparer.Ordinal);
@@ -107,6 +108,8 @@ namespace SpotifyVolumeKnob
         private readonly float[] _ctrlKick = new float[6];
         private readonly float[] _ctrlRipple = new float[6];
         private float _repeatSpin;
+        private float _smartSparklePop;
+        private float _smartSparklePopVel;
         private float _heartPop;
         private float _heartPopVel;
         private float _doneHov;
@@ -131,6 +134,7 @@ namespace SpotifyVolumeKnob
         private readonly AudioReactiveMeter _audioMeter = new AudioReactiveMeter();
         private readonly float[] _liveSpec = new float[AudioReactiveMeter.SpectrumBands];
         private float _waveFlowPhase;
+        private float _waveFlowSpeed = 1.4f;
         private float _waveDispAmp = 0.08f;
         private float _waveEchoAmp = 0.04f;
         private float _waveRipple;
@@ -188,6 +192,50 @@ namespace SpotifyVolumeKnob
         private Color _vinylOutAccent = AppSettings.DefaultAccent;
         private double _vinylOutAngle;
 
+        // Cassette Deck animation state (reel inertia + mechanical eject/reload swap)
+        private double _cassReelAngle;
+        private float _cassReelSpeed;
+        private float _cassSwapT = 1f;
+        private int _cassSwapDir = 1;
+        private double _cassSwapStartMs;
+        private bool _cassWaitingArt;
+        private string _cassOutTitle;
+        private string _cassOutArtist;
+        private Color _cassOutAccent = AppSettings.DefaultAccent;
+        private float _cassOutProg = 0.38f;
+        private double _cassOutAngle;
+
+        // Split-Flap Display animation state (per-digit volume flips + rapid track cascade + 3D cover flip)
+        private readonly string[] _flapVolOld = new string[] { "6", "8", "" };
+        private readonly string[] _flapVolCur = new string[] { "6", "8", "" };
+        private readonly float[] _flapVolT = new float[] { 1f, 1f, 1f };
+        private readonly float[] _flapVolDelay = new float[] { 0f, 0f, 0f };
+        private int _flapVolCount = 2;
+        private string _flapLastVolKey;
+        private float _flapTrackT = 1f;
+        private string _flapTrackOldTitle;
+        private string _flapTrackOldArtist;
+        private string _flapTrackDrum1;
+        private string _flapTrackDrum2;
+        private float _flapCoverT = 1f;
+        private bool _flapCoverTwoStage;
+        private bool _flapCoverWaitingArt;
+        private double _flapCoverStartMs;
+        private Bitmap _flapOutCover;
+
+        // Hi-Fi Receiver animation state (stereo L/R LED bars, peak-hold decay, power-on sweep, VFD scan-wipe)
+        private float _hifiLedL;
+        private float _hifiLedR;
+        private float _hifiPeakL;
+        private float _hifiPeakR;
+        private float _hifiPeakHoldL;
+        private float _hifiPeakHoldR;
+        private float _hifiBootT = 1f;
+        private float _hifiWipeT = 1f;
+        private int _hifiWipeDir = 1;
+        private string _hifiOutTitle;
+        private string _hifiOutArtist;
+
         private bool _hasCustomPos;
         private int _cardX;
         private int _cardY;
@@ -209,6 +257,9 @@ namespace SpotifyVolumeKnob
         private Font _fontDialSub;
         private Font _fontHint;
         private Font _fontButton;
+        private Font _fontTiny;
+        private Font _fontFlapDigit;
+        private Font _fontFlapTitle;
         private float _fontBuiltScale = -1f;
         private AppFont _fontBuiltFamily = (AppFont)(-1);
 
@@ -242,6 +293,15 @@ namespace SpotifyVolumeKnob
             _vinylSwapT = 1f;
             _vinylWaitingArt = false;
             _armLift = 0f;
+            _cassSwapT = 1f;
+            _cassWaitingArt = false;
+            _flapTrackT = 1f;
+            _flapCoverT = 1f;
+            _flapCoverWaitingArt = false;
+            if (_flapOutCover != null) { _flapOutCover.Dispose(); _flapOutCover = null; }
+            for (int i = 0; i < 3; i++) { _flapVolT[i] = 1f; _flapVolDelay[i] = 0f; }
+            _hifiBootT = 1f;
+            _hifiWipeT = 1f;
         }
 
         internal VolumeOsdForm(float dpiScale, BackdropCapture sharedBackdrop)
@@ -300,6 +360,9 @@ namespace SpotifyVolumeKnob
             _fontDialSub = Gfx.UiFont(10f, true, false, _scale);
             _fontHint = Gfx.UiFont(11f, false, false, _scale);
             _fontButton = Gfx.UiFont(11f, true, false, _scale);
+            _fontTiny = Gfx.UiFont(8.5f, true, false, _scale);
+            _fontFlapDigit = Gfx.UiFontBold(27f, _scale);
+            _fontFlapTitle = Gfx.UiFont(12.5f, true, false, _scale);
             _fontBuiltScale = _scale;
             _fontBuiltFamily = Gfx.ActiveFont;
         }
@@ -314,6 +377,9 @@ namespace SpotifyVolumeKnob
             if (_fontDialSub != null) { _fontDialSub.Dispose(); _fontDialSub = null; }
             if (_fontHint != null) { _fontHint.Dispose(); _fontHint = null; }
             if (_fontButton != null) { _fontButton.Dispose(); _fontButton = null; }
+            if (_fontTiny != null) { _fontTiny.Dispose(); _fontTiny = null; }
+            if (_fontFlapDigit != null) { _fontFlapDigit.Dispose(); _fontFlapDigit = null; }
+            if (_fontFlapTitle != null) { _fontFlapTitle.Dispose(); _fontFlapTitle = null; }
         }
 
         #region Per-Layout Dimensions & Hit Testing
@@ -332,6 +398,9 @@ namespace SpotifyVolumeKnob
                 case OverlayIconMode.Vinyl: return 190f;
                 case OverlayIconMode.Equalizer: return 328f;
                 case OverlayIconMode.Waveform: return 328f;
+                case OverlayIconMode.Cassette: return 278f;
+                case OverlayIconMode.SplitFlap: return 352f;
+                case OverlayIconMode.HiFiReceiver: return 364f;
                 default: return 336f;
             }
         }
@@ -375,7 +444,10 @@ namespace SpotifyVolumeKnob
                 case OverlayIconMode.VolumeKnob: baseH = DialSize + DialGap + DialPillH; break;
                 case OverlayIconMode.Vinyl: baseH = 244f; break;
                 case OverlayIconMode.Equalizer: baseH = 106f; break;
-                case OverlayIconMode.Waveform: baseH = 102f; break;
+                case OverlayIconMode.Waveform: baseH = 124f; break;
+                case OverlayIconMode.Cassette: baseH = 174f; break;
+                case OverlayIconMode.SplitFlap: baseH = 106f; break;
+                case OverlayIconMode.HiFiReceiver: baseH = 112f; break;
                 default: baseH = 94f; break;
             }
             return baseH + MaxExtraH;
@@ -399,7 +471,10 @@ namespace SpotifyVolumeKnob
                         }
                     case OverlayIconMode.Vinyl: return (track ? 244f : 192f) + extra;
                     case OverlayIconMode.Equalizer: return (track ? 106f : 78f) + extra;
-                    case OverlayIconMode.Waveform: return (track ? 102f : 74f) + extra;
+                    case OverlayIconMode.Waveform: return (track ? 124f : 94f) + extra;
+                    case OverlayIconMode.Cassette: return (track ? 174f : 168f) + extra;
+                    case OverlayIconMode.SplitFlap: return (track ? 106f : 94f) + extra;
+                    case OverlayIconMode.HiFiReceiver: return (track ? 112f : 96f) + extra;
                     default: return (track ? 94f : 74f) + extra;
                 }
             }
@@ -490,6 +565,18 @@ namespace SpotifyVolumeKnob
                 _progReveal = ShouldShowProgressTarget ? 1f : 0f;
                 _currentW = TargetW;
                 _currentH = TargetH;
+                if (_iconMode == OverlayIconMode.SplitFlap)
+                {
+                    SyncSplitFlapVolumeDigits(true);
+                }
+                else if (_iconMode == OverlayIconMode.HiFiReceiver)
+                {
+                    _hifiBootT = 0f;
+                    _hifiLedL = 0f;
+                    _hifiLedR = 0f;
+                    _hifiPeakL = 0f;
+                    _hifiPeakR = 0f;
+                }
             }
 
             if (prevAlways && !alwaysShowOverlay)
@@ -584,6 +671,25 @@ namespace SpotifyVolumeKnob
             {
                 _vinylWaitingArt = false;
                 // Keep new vinyl ready with the freshly loaded cover before it slides onto the platter
+            }
+            if (_cassWaitingArt)
+            {
+                _cassWaitingArt = false;
+            }
+            if (_iconMode == OverlayIconMode.SplitFlap && _state != AnimState.Hidden)
+            {
+                if (_flapCoverWaitingArt)
+                {
+                    _flapCoverWaitingArt = false;
+                }
+                else if (_prevCover != null && _flapCoverT >= 0.98f)
+                {
+                    BeginSplitFlapCoverFlip(false, _prevCover);
+                }
+            }
+            else
+            {
+                _flapCoverWaitingArt = false;
             }
             _hasCoverColor = hasColor;
             if (hasColor) _coverColor = dominantColor;
@@ -725,9 +831,14 @@ namespace SpotifyVolumeKnob
                 case OverlayIconMode.VolumeKnob:
                     return new RectangleF(b.X + (b.Width - 62f) * 0.5f, b.Y + DialSize * 0.5f + 8f, 62f, 24f);
                 case OverlayIconMode.Vinyl:
+                case OverlayIconMode.Cassette:
                     return new RectangleF(b.X + (b.Width - 68f) * 0.5f, b.Bottom - 36f, 68f, 24f);
                 case OverlayIconMode.SpotifyLogo:
                     return new RectangleF(b.Right - 64f, b.Y + (b.Height - 24f) * 0.5f, 56f, 24f);
+                case OverlayIconMode.SplitFlap:
+                    return new RectangleF(b.Right - 72f, b.Y + 28f, 58f, 24f);
+                case OverlayIconMode.HiFiReceiver:
+                    return new RectangleF(b.Right - 73f, b.Y + (b.Height - CurrentExtraH - 24f) * 0.5f, 58f, 24f);
                 default:
                     return new RectangleF(b.Right - 72f, b.Y + 12f, 56f, 24f);
             }
@@ -772,6 +883,22 @@ namespace SpotifyVolumeKnob
                 {
                     BeginVinylSwap(_trackTransDir);
                 }
+                else if (_iconMode == OverlayIconMode.Cassette)
+                {
+                    BeginCassetteSwap(_trackTransDir);
+                }
+                else if (_iconMode == OverlayIconMode.SplitFlap)
+                {
+                    BeginSplitFlapTrackCascade(info.Title, info.Artist);
+                    BeginSplitFlapCoverFlip(true, _cover);
+                }
+                else if (_iconMode == OverlayIconMode.HiFiReceiver)
+                {
+                    _hifiOutTitle = _track.Title;
+                    _hifiOutArtist = _track.Artist;
+                    _hifiWipeDir = _trackTransDir;
+                    _hifiWipeT = 0f;
+                }
             }
             else if (changed)
             {
@@ -780,6 +907,12 @@ namespace SpotifyVolumeKnob
                 _trackTransT = 1f;
                 _vinylSwapT = 1f;
                 _vinylWaitingArt = false;
+                _cassSwapT = 1f;
+                _cassWaitingArt = false;
+                _flapTrackT = 1f;
+                _flapCoverT = 1f;
+                _flapCoverWaitingArt = false;
+                _hifiWipeT = 1f;
             }
 
             _track = info;
@@ -882,6 +1015,8 @@ namespace SpotifyVolumeKnob
                 _pressedCtrl = -1;
                 _donePress = 0f;
                 _repeatSpin = 0f;
+                _smartSparklePop = 0f;
+                _smartSparklePopVel = 0f;
                 _heartPop = 0f;
                 _heartPopVel = 0f;
                 for (int i = 0; i < 6; i++)
@@ -900,7 +1035,16 @@ namespace SpotifyVolumeKnob
                 bool playing = (_isPreviewTrack || _track.IsPlaying) && !_muted && _displayVolume > 0.01f;
                 _armPos = playing ? 1f : 0f;
                 _vinylSpeed = playing ? 58f : 0f;
+                _cassReelSpeed = playing ? 128f : 0f;
                 _eqEnergy = playing ? 1f : 0f;
+                SyncSplitFlapVolumeDigits(true);
+                _hifiBootT = (_iconMode == OverlayIconMode.HiFiReceiver) ? 0f : 1f;
+                _hifiLedL = 0f;
+                _hifiLedR = 0f;
+                _hifiPeakL = 0f;
+                _hifiPeakR = 0f;
+                _hifiPeakHoldL = 0f;
+                _hifiPeakHoldR = 0f;
             }
 
             EnsureValidPosition();
@@ -1269,21 +1413,142 @@ namespace SpotifyVolumeKnob
             _eqEnergy = Gfx.Approach(_eqEnergy, mediaPlaying ? 1f : 0f, dt, 10f);
             if (_eqEnergy > 0.01f) _eqPhase += dt * 7.6;
 
-            // Silky-smooth wave ribbon envelope updated at full 120 FPS (zero oscilloscope shaking!)
+            // Cassette Deck reel inertia + mechanical eject & reload swap
+            if (_iconMode == OverlayIconMode.Cassette)
+            {
+                if (_cassSwapT < 1f)
+                {
+                    const float CassSwapSec = 1.04f;
+                    float nextT = _cassSwapT + dt / CassSwapSec;
+                    if (_cassWaitingArt && nextT >= 0.48f)
+                    {
+                        if ((now - _cassSwapStartMs) < 380.0) nextT = 0.48f;
+                        else _cassWaitingArt = false;
+                    }
+                    _cassSwapT = Math.Min(1f, nextT);
+                    if (_cassSwapT < 0.46f)
+                    {
+                        float outSpd = mediaPlaying ? 68f * (1f - Gfx.Clamp01(_cassSwapT / 0.42f)) : 0f;
+                        _cassOutAngle = (_cassOutAngle + outSpd * dt) % 360.0;
+                    }
+                    float inSpd = (_cassSwapT > 0.78f && mediaPlaying) ? 132f * Gfx.Clamp01((_cassSwapT - 0.78f) / 0.22f) : 0f;
+                    _cassReelSpeed = inSpd;
+                    if (_cassReelSpeed > 0.1f) _cassReelAngle = (_cassReelAngle + _cassReelSpeed * dt) % 360.0;
+                    if (_cassSwapT >= 1f) _cassWaitingArt = false;
+                }
+                else
+                {
+                    float targetCassSpeed = mediaPlaying ? 132f : 0f;
+                    _cassReelSpeed = Gfx.Approach(_cassReelSpeed, targetCassSpeed, dt, mediaPlaying ? 6.5f : 5.2f);
+                    if (_cassReelSpeed > 0.1f) _cassReelAngle = (_cassReelAngle + _cassReelSpeed * dt) % 360.0;
+                }
+            }
+            else if (_cassReelSpeed > 0.05f)
+            {
+                _cassReelSpeed = Gfx.Approach(_cassReelSpeed, 0f, dt, 8f);
+            }
+
+            // Split-Flap Display: independent 3D digit flips, rapid track cascade, and 3D cover flip
+            bool anyFlapVolFlipping = false;
+            if (_iconMode == OverlayIconMode.SplitFlap)
+            {
+                SyncSplitFlapVolumeDigits(false);
+                for (int i = 0; i < 3; i++)
+                {
+                    if (_flapVolDelay[i] > 0f)
+                    {
+                        _flapVolDelay[i] = Math.Max(0f, _flapVolDelay[i] - dt);
+                        anyFlapVolFlipping = true;
+                    }
+                    else if (_flapVolT[i] < 1f)
+                    {
+                        _flapVolT[i] = Math.Min(1f, _flapVolT[i] + dt / 0.145f);
+                        if (_flapVolT[i] < 1f) anyFlapVolFlipping = true;
+                    }
+                }
+                if (_flapTrackT < 1f)
+                {
+                    _flapTrackT = Math.Min(1f, _flapTrackT + dt / 0.50f);
+                }
+                if (_flapCoverT < 1f)
+                {
+                    float dur = _flapCoverTwoStage ? 0.42f : 0.24f;
+                    float nextC = _flapCoverT + dt / dur;
+                    if (_flapCoverTwoStage && _flapCoverWaitingArt && nextC >= 0.48f)
+                    {
+                        if ((now - _flapCoverStartMs) < 320.0) nextC = 0.48f;
+                        else _flapCoverWaitingArt = false;
+                    }
+                    _flapCoverT = Math.Min(1f, nextC);
+                    if (_flapCoverT >= 1f)
+                    {
+                        _flapCoverWaitingArt = false;
+                        _flapCoverTwoStage = false;
+                        if (_flapOutCover != null) { _flapOutCover.Dispose(); _flapOutCover = null; }
+                    }
+                }
+            }
+
+            // Hi-Fi Receiver: animated volume-driven stereo L/R VU groove, lingering peak-hold, boot sweep & relay track-skip wave
+            if (_iconMode == OverlayIconMode.HiFiReceiver)
+            {
+                if (_hifiBootT < 1f) _hifiBootT = Math.Min(1f, _hifiBootT + dt / 0.42f);
+                if (_hifiWipeT < 1f) _hifiWipeT = Math.Min(1f, _hifiWipeT + dt / 0.42f);
+
+                float tgtL = 0f;
+                float tgtR = 0f;
+                if (mediaPlaying)
+                {
+                    float vol = Gfx.Clamp01(_displayVolume);
+                    double p = _eqPhase;
+                    float grooveL = (float)(0.52 * Math.Sin(p * 0.95) + 0.32 * Math.Sin(p * 2.15 + 0.7) + 0.16 * Math.Sin(p * 3.45 + 1.9));
+                    float grooveR = (float)(0.52 * Math.Sin(p * 0.90 + 0.85) + 0.32 * Math.Sin(p * 2.02 + 2.1) + 0.16 * Math.Sin(p * 3.25 + 0.4));
+                    float swing = (0.04f + 0.13f * (float)Math.Sqrt(vol)) * _eqEnergy;
+                    float volKick = Math.Max(0f, _volPop) * 0.25f;
+                    tgtL = Gfx.Clamp01(vol * 0.90f + grooveL * swing + volKick);
+                    tgtR = Gfx.Clamp01(vol * 0.88f + grooveR * swing + volKick);
+                }
+                _hifiLedL = Gfx.Approach(_hifiLedL, tgtL, dt, tgtL > _hifiLedL ? 26f : 14f);
+                _hifiLedR = Gfx.Approach(_hifiLedR, tgtR, dt, tgtR > _hifiLedR ? 26f : 14f);
+
+                if (_hifiLedL >= _hifiPeakL) { _hifiPeakL = _hifiLedL; _hifiPeakHoldL = 0.36f; }
+                else if (_hifiPeakHoldL > 0f) { _hifiPeakHoldL = Math.Max(0f, _hifiPeakHoldL - dt); }
+                else { _hifiPeakL = Math.Max(_hifiLedL, _hifiPeakL - dt * 1.25f); }
+
+                if (_hifiLedR >= _hifiPeakR) { _hifiPeakR = _hifiLedR; _hifiPeakHoldR = 0.36f; }
+                else if (_hifiPeakHoldR > 0f) { _hifiPeakHoldR = Math.Max(0f, _hifiPeakHoldR - dt); }
+                else { _hifiPeakR = Math.Max(_hifiLedR, _hifiPeakR - dt * 1.25f); }
+            }
+            else if (_hifiLedL > 0.005f || _hifiLedR > 0.005f || _hifiPeakL > 0.005f || _hifiPeakR > 0.005f)
+            {
+                _hifiLedL = Gfx.Approach(_hifiLedL, 0f, dt, 14f);
+                _hifiLedR = Gfx.Approach(_hifiLedR, 0f, dt, 14f);
+                _hifiPeakL = Gfx.Approach(_hifiPeakL, 0f, dt, 14f);
+                _hifiPeakR = Gfx.Approach(_hifiPeakR, 0f, dt, 14f);
+            }
+
+            // Silky-smooth wave ribbon with dramatic dynamic contrast: calm/small/slow when quiet, soaring/fast/vivid when loud!
             if (_iconMode == OverlayIconMode.Waveform)
             {
                 float bass, mid, treble, energy;
                 bool liveWave = _audioMeter.CopyWaveEnergies(out bass, out mid, out treble, out energy);
-                float tgtAmp = liveWave ? Gfx.Clamp01(bass * 0.65f + mid * 0.35f)
-                             : (_isPreviewTrack ? (0.55f * _eqEnergy) : 0.06f * _eqEnergy);
-                float tgtEcho = liveWave ? Gfx.Clamp01(mid * 0.68f + treble * 0.32f)
-                              : (_isPreviewTrack ? (0.38f * _eqEnergy) : 0.0f);
-                float tgtRipple = liveWave ? treble : (_isPreviewTrack ? 0.25f * _eqEnergy : 0f);
-                _waveDispAmp = Gfx.Approach(_waveDispAmp, tgtAmp, dt, tgtAmp > _waveDispAmp ? 12f : 5.5f);
-                _waveEchoAmp = Gfx.Approach(_waveEchoAmp, tgtEcho, dt, tgtEcho > _waveEchoAmp ? 11f : 5.0f);
-                _waveRipple = Gfx.Approach(_waveRipple, tgtRipple, dt, 7f);
-                float flowRate = liveWave ? (2.2f + energy * 3.0f) : (_isPreviewTrack ? 3.2f : 1.0f);
-                _waveFlowPhase += dt * flowRate;
+                float volScale = 0.22f + 0.78f * (float)Math.Pow(Gfx.Clamp01(_displayVolume), 0.70);
+                float previewSwell = 0.5f + 0.5f * (float)Math.Sin(_eqPhase * 0.28);
+                float liveDyn = Gfx.Clamp01((energy * 0.82f + Math.Max(bass, mid) * 0.26f) * volScale);
+                float tgtAmp = liveWave ? liveDyn
+                             : (_isPreviewTrack ? ((0.10f + 0.86f * previewSwell) * volScale * _eqEnergy) : 0.04f * _eqEnergy);
+                float tgtEcho = liveWave ? Gfx.Clamp01((energy * 0.68f + mid * 0.28f + treble * 0.18f) * volScale)
+                              : (_isPreviewTrack ? ((0.06f + 0.64f * previewSwell) * volScale * _eqEnergy) : 0.0f);
+                float tgtRipple = liveWave ? Gfx.Clamp01((energy * 0.65f + treble * 0.45f) * volScale)
+                                : (_isPreviewTrack ? (0.55f * previewSwell * _eqEnergy) : 0f);
+                _waveDispAmp = Gfx.Approach(_waveDispAmp, tgtAmp, dt, tgtAmp > _waveDispAmp ? 24f : 6.2f);
+                _waveEchoAmp = Gfx.Approach(_waveEchoAmp, tgtEcho, dt, tgtEcho > _waveEchoAmp ? 18f : 5.5f);
+                _waveRipple = Gfx.Approach(_waveRipple, tgtRipple, dt, 10f);
+                float speedDrive = liveWave ? Gfx.Clamp01(energy * volScale) : (previewSwell * volScale);
+                float tgtSpeed = liveWave ? (0.70f + (float)Math.Pow(speedDrive, 1.05) * 11.8f)
+                               : (_isPreviewTrack ? (0.95f + speedDrive * 7.5f) : 0.65f);
+                _waveFlowSpeed = Gfx.Approach(_waveFlowSpeed, tgtSpeed, dt, tgtSpeed > _waveFlowSpeed ? 14f : 4.2f);
+                _waveFlowPhase += dt * _waveFlowSpeed;
             }
 
             // Smooth vinyl spin + mechanical skip swap (arm lifts -> old disc slides out -> new disc slides in -> arm drops!)
@@ -1413,6 +1678,8 @@ namespace SpotifyVolumeKnob
             bool transitioning =
                 _state != AnimState.Visible || _moveMode || _hovered || microActive || _backdrop.IsFading ||
                 _trackTransT < 1f || _coverTransT < 1f || _iconT < 1f || _vinylSwapT < 1f ||
+                _cassSwapT < 1f || _flapTrackT < 1f || _flapCoverT < 1f || anyFlapVolFlipping ||
+                _hifiBootT < 1f || _hifiWipeT < 1f ||
                 Math.Abs(_displayVolume - _targetVolume) > 0.002f ||
                 Math.Abs(_muteBlend - (_muted ? 1f : 0f)) > 0.004f ||
                 Math.Abs(_hoverGlow - (_hovered ? 1f : 0f)) > 0.004f ||
@@ -1422,7 +1689,9 @@ namespace SpotifyVolumeKnob
                 Math.Abs(_accentShown.R - EffectiveAccent.R) + Math.Abs(_accentShown.G - EffectiveAccent.G) + Math.Abs(_accentShown.B - EffectiveAccent.B) > 2;
 
             // When pinned Always-On and completely settled/paused, park the frame pacer to keep idle CPU at ~0%
-            if (_alwaysShowOverlay && !transitioning && !mediaPlaying && _vinylSpeed <= 0.2f && _eqEnergy <= 0.02f && Math.Abs(_armPos) <= 0.01f)
+            if (_alwaysShowOverlay && !transitioning && !mediaPlaying && _vinylSpeed <= 0.2f && _cassReelSpeed <= 0.2f &&
+                _eqEnergy <= 0.02f && Math.Abs(_armPos) <= 0.01f && _hifiLedL <= 0.01f && _hifiLedR <= 0.01f &&
+                _hifiPeakL <= 0.01f && _hifiPeakR <= 0.01f)
             {
                 _pacer.Stop();
             }
@@ -1432,9 +1701,9 @@ namespace SpotifyVolumeKnob
             }
             else
             {
-                // Steady ambient playback: 40 FPS for live EQ/Wave, 30 FPS for spinning Vinyl, 24 FPS for subtle Album/Compact/Dial motion
+                // Steady ambient playback: 40 FPS for live EQ/Wave, 30 FPS for Vinyl/Cassette/Hi-Fi, 24 FPS for subtle motion
                 int ambFps = (_iconMode == OverlayIconMode.Equalizer || _iconMode == OverlayIconMode.Waveform) ? 40
-                           : (_iconMode == OverlayIconMode.Vinyl ? 30 : 24);
+                           : ((_iconMode == OverlayIconMode.Vinyl || _iconMode == OverlayIconMode.Cassette || _iconMode == OverlayIconMode.HiFiReceiver) ? 30 : 24);
                 _pacer.SetTargetFps(ambFps);
             }
         }
@@ -1500,6 +1769,13 @@ namespace SpotifyVolumeKnob
                 active = true;
             }
             else _repeatSpin = 0f;
+
+            if (StepSpring(ref _smartSparklePop, ref _smartSparklePopVel, 0f, dt, 340f, 18f))
+            {
+                if (_smartSparklePop > 0.40f) { _smartSparklePop = 0.40f; if (_smartSparklePopVel > 0f) _smartSparklePopVel *= 0.25f; }
+                else if (_smartSparklePop < -0.25f) { _smartSparklePop = -0.25f; if (_smartSparklePopVel < 0f) _smartSparklePopVel *= 0.25f; }
+                active = true;
+            }
 
             if (StepSpring(ref _heartPop, ref _heartPopVel, 0f, dt, 340f, 18f))
             {
@@ -1613,11 +1889,19 @@ namespace SpotifyVolumeKnob
 
         private bool HitTestDialRing(PointF p)
         {
-            if (_moveMode || _iconMode != OverlayIconMode.VolumeKnob || _dialRadius < 20f) return false;
+            if (_moveMode || _dialRadius < 12f) return false;
             float dx = p.X - _dialCenter.X;
             float dy = p.Y - _dialCenter.Y;
             float dist = (float)Math.Sqrt(dx * dx + dy * dy);
-            return dist >= _dialRadius * 0.42f && dist <= _dialRadius * 1.03f;
+            if (_iconMode == OverlayIconMode.VolumeKnob)
+            {
+                return dist >= _dialRadius * 0.42f && dist <= _dialRadius * 1.03f;
+            }
+            if (_iconMode == OverlayIconMode.HiFiReceiver)
+            {
+                return dist <= _dialRadius * 1.18f;
+            }
+            return false;
         }
 
         private float VolumeFromBarPoint(PointF p)
@@ -1654,6 +1938,7 @@ namespace SpotifyVolumeKnob
             _displayVolume = level;
             _muted = false;
             _muteBlend = 0f;
+            if (_iconMode == OverlayIconMode.SplitFlap) SyncSplitFlapVolumeDigits(false);
             _lastActivityMs = _clock.Elapsed.TotalMilliseconds;
 
             double now = _clock.Elapsed.TotalMilliseconds;
@@ -1695,13 +1980,22 @@ namespace SpotifyVolumeKnob
                 }
                 else if (ctrlHit == 3)
                 {
-                    bool nextShuffle = !_extras.ShuffleActive;
-                    _extras.ShuffleActive = nextShuffle;
+                    ShuffleModeState curMode = _extras.ShuffleMode;
+                    if (curMode == ShuffleModeState.Off && _extras.ShuffleActive) curMode = ShuffleModeState.On;
+                    ShuffleModeState nextMode = curMode == ShuffleModeState.Off
+                        ? ShuffleModeState.On
+                        : (curMode == ShuffleModeState.On ? ShuffleModeState.Smart : ShuffleModeState.Off);
+                    _extras.ShuffleMode = nextMode;
+                    _extras.ShuffleActive = (nextMode != ShuffleModeState.Off);
+                    if (nextMode == ShuffleModeState.Smart) _smartSparklePopVel = 7.4f;
+                    else if (nextMode == ShuffleModeState.On) _smartSparklePopVel = 3.8f;
+
+                    int reqGen = ++_shuffleReqGen;
                     if (!_isPreviewTrack)
                     {
-                        MediaController.ToggleShuffleAsync(nextShuffle, delegate(PlaybackExtrasState st)
+                        MediaController.CycleShuffleAsync(nextMode, delegate(PlaybackExtrasState st)
                         {
-                            ApplyExtrasResult(st);
+                            ApplyShuffleCycleResult(st, reqGen);
                         });
                     }
                 }
@@ -1821,7 +2115,8 @@ namespace SpotifyVolumeKnob
             {
                 float rad = _iconMode == OverlayIconMode.SpotifyLogo
                     ? (CurrentExtraH > 2f ? Math.Min(22f, (bounds.Height - CurrentExtraH) * 0.5f) : bounds.Height * 0.5f)
-                    : (_iconMode == OverlayIconMode.Vinyl ? 20f : 18f);
+                    : ((_iconMode == OverlayIconMode.Vinyl || _iconMode == OverlayIconMode.Cassette) ? 20f
+                    : (_iconMode == OverlayIconMode.HiFiReceiver ? 16f : 18f));
                 int x = (int)Math.Round(bounds.X * _scale);
                 int y = (int)Math.Round(bounds.Y * _scale);
                 int w = (int)Math.Round(bounds.Width * _scale);
@@ -1858,6 +2153,9 @@ namespace SpotifyVolumeKnob
                         case OverlayIconMode.Vinyl: DrawTurntableLayout(g, bounds, accent, now); break;
                         case OverlayIconMode.Equalizer: DrawSpectrumLayout(g, bounds, accent, now); break;
                         case OverlayIconMode.Waveform: DrawWaveformLayout(g, bounds, accent, now); break;
+                        case OverlayIconMode.Cassette: DrawCassetteLayout(g, bounds, accent, now); break;
+                        case OverlayIconMode.SplitFlap: DrawSplitFlapLayout(g, bounds, accent, now); break;
+                        case OverlayIconMode.HiFiReceiver: DrawHiFiReceiverLayout(g, bounds, accent, now); break;
                         default: DrawAlbumCardLayout(g, bounds, accent, now); break;
                     }
                 }
@@ -2095,6 +2393,15 @@ namespace SpotifyVolumeKnob
                             break;
                         case OverlayIconMode.Waveform:
                             DrawWaveformLayout(g, bounds, accent, now);
+                            break;
+                        case OverlayIconMode.Cassette:
+                            DrawCassetteLayout(g, bounds, accent, now);
+                            break;
+                        case OverlayIconMode.SplitFlap:
+                            DrawSplitFlapLayout(g, bounds, accent, now);
+                            break;
+                        case OverlayIconMode.HiFiReceiver:
+                            DrawHiFiReceiverLayout(g, bounds, accent, now);
                             break;
                         default:
                             DrawAlbumCardLayout(g, bounds, accent, now);
@@ -2933,14 +3240,14 @@ namespace SpotifyVolumeKnob
             float extra = CurrentExtraH;
             RectangleF top = new RectangleF(card.X, card.Y, card.Width, card.Height - extra);
 
-            float waveTop = ShouldShowTrackRow ? (top.Y + 56f) : (top.Y + 38f);
-            float waveBot = top.Bottom - 14f;
+            float waveTop = ShouldShowTrackRow ? (top.Y + 48f) : (top.Y + 34f);
+            float waveBot = top.Bottom - 10f;
             float midY = (waveTop + waveBot) * 0.5f;
             float waveW = top.Width - padX * 2f;
-            _volBarRect = new RectangleF(top.X + padX, waveTop, waveW, Math.Max(14f, waveBot - waveTop));
-            float maxWaveAmp = (waveBot - waveTop) * 0.45f;
-            float primaryAmp = Math.Max(1.6f, maxWaveAmp * _waveDispAmp);
-            float echoAmp = maxWaveAmp * 0.72f * _waveEchoAmp;
+            _volBarRect = new RectangleF(top.X + padX, waveTop, waveW, Math.Max(20f, waveBot - waveTop));
+            float maxWaveAmp = (waveBot - waveTop) * 0.48f;
+            float primaryAmp = Math.Max(1.4f, maxWaveAmp * _waveDispAmp);
+            float echoAmp = maxWaveAmp * 0.78f * _waveEchoAmp;
 
             const int Pts = 52;
             PointF[] w1 = new PointF[Pts];
@@ -2948,14 +3255,14 @@ namespace SpotifyVolumeKnob
             for (int i = 0; i < Pts; i++)
             {
                 float t = i / (float)(Pts - 1);
-                float win = (float)Math.Sin(t * Math.PI);
+                float win = (float)Math.Pow(Math.Sin(t * Math.PI), 0.55);
                 float x = top.X + padX + t * waveW;
                 double s1 = Math.Sin(t * Math.PI * 4.2 + _waveFlowPhase)
-                          + 0.24 * _waveRipple * Math.Sin(t * Math.PI * 7.8 - _waveFlowPhase * 1.35 + 0.6);
+                          + 0.26 * _waveRipple * Math.Sin(t * Math.PI * 7.8 - _waveFlowPhase * 1.35 + 0.6);
                 double s2 = Math.Sin(t * Math.PI * 3.2 - _waveFlowPhase * 0.82 + 1.4)
-                          + 0.20 * _waveRipple * Math.Sin(t * Math.PI * 6.4 + _waveFlowPhase * 1.15);
-                w1[i] = new PointF(x, midY + (float)s1 * primaryAmp * win * 0.85f);
-                w2[i] = new PointF(x, midY + (float)s2 * echoAmp * win * 0.85f);
+                          + 0.22 * _waveRipple * Math.Sin(t * Math.PI * 6.4 + _waveFlowPhase * 1.15);
+                w1[i] = new PointF(x, midY + (float)s1 * primaryAmp * win * 0.92f);
+                w2[i] = new PointF(x, midY + (float)s2 * echoAmp * win * 0.90f);
             }
 
             float vol = Gfx.Clamp01(_displayVolume);
@@ -2983,11 +3290,13 @@ namespace SpotifyVolumeKnob
             }
             g.Restore(rightSt);
 
-            // Lit left half (crisp accent/cover color!)
+            // Lit left half (crisp accent/cover color, subtly bolder stroke on loud peaks!)
             GraphicsState leftSt = g.Save();
             g.SetClip(new RectangleF(top.X, waveTop - 4f, Math.Max(0f, splitX - top.X), waveBot - waveTop + 8f));
-            using (Pen lit1 = new Pen(accent, 2.2f))
-            using (Pen lit2 = new Pen(Gfx.WithA(accent, 110), 1.5f))
+            float litW1 = 1.75f + _waveDispAmp * 1.10f;
+            float litW2 = 1.25f + _waveEchoAmp * 0.55f;
+            using (Pen lit1 = new Pen(accent, litW1))
+            using (Pen lit2 = new Pen(Gfx.WithA(accent, (int)(92 + 50 * _waveDispAmp)), litW2))
             {
                 lit1.StartCap = LineCap.Round; lit1.EndCap = LineCap.Round;
                 g.DrawCurve(lit2, w2);
@@ -3013,6 +3322,1536 @@ namespace SpotifyVolumeKnob
             }
             LiquidGlass.DrawThumb(g, new RectangleF(splitX - wRad, midY - wRad, wRad * 2f, wRad * 2f), 1f);
             if (extra > 1f) DrawFooterRows(g, card, top.Bottom, padX, accent);
+        }
+
+        #endregion
+
+        #region Layout 7: Cassette Deck (Real-Life Eject/Reload + Inertia Reels + Linear Studio Fader)
+
+        private float CurrentCassetteProgress()
+        {
+            if (_isPreviewTrack) return 0.38f;
+            if (_timeline.HasTimeline && _timeline.DurationSec > 1.0)
+            {
+                double elapsed = _timeline.PositionSec;
+                if (_track.IsPlaying && _timeline.LastUpdatedUtc > DateTime.MinValue)
+                {
+                    elapsed += Math.Max(0.0, (DateTime.UtcNow - _timeline.LastUpdatedUtc).TotalSeconds);
+                }
+                return Gfx.Clamp01((float)(elapsed / _timeline.DurationSec));
+            }
+            return 0.38f;
+        }
+
+        private void BeginCassetteSwap(int direction)
+        {
+            _cassOutTitle = _isPreviewTrack ? "Midnight City" : (_track.Title ?? "Spotify");
+            _cassOutArtist = _isPreviewTrack ? "M83" : (_track.Artist ?? "Spotify");
+            _cassOutAccent = _accentShown;
+            _cassOutProg = CurrentCassetteProgress();
+            _cassOutAngle = _cassReelAngle;
+            _cassSwapDir = (direction < 0) ? -1 : 1;
+            _cassSwapT = 0f;
+            _cassSwapStartMs = _clock.Elapsed.TotalMilliseconds;
+            _cassWaitingArt = true;
+        }
+
+        private void DrawGdiPlusLogicalText(Graphics g, string text, Font physFont, Color color, RectangleF logicalRect, StringFormat sf)
+        {
+            if (string.IsNullOrEmpty(text) || physFont == null || color.A <= 2) return;
+            GraphicsState st = g.Save();
+            TextRenderingHint prevHint = g.TextRenderingHint;
+            try
+            {
+                g.TextRenderingHint = TextRenderingHint.AntiAlias;
+                g.ScaleTransform(1f / _scale, 1f / _scale);
+                RectangleF physRect = new RectangleF(
+                    logicalRect.X * _scale,
+                    logicalRect.Y * _scale,
+                    logicalRect.Width * _scale,
+                    logicalRect.Height * _scale);
+                using (SolidBrush br = new SolidBrush(color))
+                {
+                    g.DrawString(text, physFont, br, physRect, sf);
+                }
+            }
+            finally
+            {
+                g.TextRenderingHint = prevHint;
+                g.Restore(st);
+            }
+        }
+
+        private static void DrawSpokedReel(Graphics g, float cx, float cy, float hubR, double angleDeg, int alpha)
+        {
+            if (alpha <= 4) return;
+            GraphicsState st = g.Save();
+            g.TranslateTransform(cx, cy);
+            g.RotateTransform((float)angleDeg);
+
+            // Outer translucent ivory/silver cassette reel flange
+            using (SolidBrush flange = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(alpha * 0.94f), 0, 255), 226, 230, 238)))
+            using (Pen rim = new Pen(Color.FromArgb(Gfx.Clamp((int)(alpha * 0.55f), 0, 255), 255, 255, 255), 0.9f))
+            {
+                g.FillEllipse(flange, -hubR, -hubR, hubR * 2f, hubR * 2f);
+                g.DrawEllipse(rim, -hubR, -hubR, hubR * 2f, hubR * 2f);
+            }
+
+            // Inner recessed hub ring
+            float innerR = hubR * 0.62f;
+            using (SolidBrush hole = new SolidBrush(Color.FromArgb(Gfx.Clamp(alpha, 0, 255), 14, 16, 20)))
+            {
+                g.FillEllipse(hole, -innerR, -innerR, innerR * 2f, innerR * 2f);
+            }
+
+            // 6 precision cassette drive teeth pointing inward
+            using (SolidBrush tooth = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(alpha * 0.92f), 0, 255), 232, 236, 244)))
+            {
+                for (int i = 0; i < 6; i++)
+                {
+                    GraphicsState ts = g.Save();
+                    g.RotateTransform(i * 60f);
+                    g.FillRectangle(tooth, -1.35f, -innerR - 0.6f, 2.7f, 3.3f);
+                    g.Restore(ts);
+                }
+            }
+
+            // 3 subtle radial spoke cutouts on the flange for unmistakable spin motion
+            using (SolidBrush slot = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(alpha * 0.72f), 0, 255), 24, 27, 34)))
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    GraphicsState ss = g.Save();
+                    g.RotateTransform(i * 120f + 30f);
+                    g.FillRectangle(slot, -1.4f, -hubR + 1.2f, 2.8f, hubR - innerR - 1.5f);
+                    g.Restore(ss);
+                }
+            }
+
+            g.Restore(st);
+        }
+
+        private void DrawCassetteShell(Graphics g, RectangleF shellR, Color accent, string title, string artist, float progFrac, double reelAngleDeg, float alpha, float tiltDeg, double now, bool isStaticRest)
+        {
+            int a = Gfx.Clamp((int)Math.Round(alpha * 255f), 0, 255);
+            if (a <= 4) return;
+
+            GraphicsState shellSt = g.Save();
+            if (Math.Abs(tiltDeg) > 0.05f)
+            {
+                float rcx = shellR.X + shellR.Width * 0.5f;
+                float rcy = shellR.Y + shellR.Height * 0.5f;
+                g.TranslateTransform(rcx, rcy);
+                g.RotateTransform(tiltDeg);
+                g.TranslateTransform(-rcx, -rcy);
+            }
+
+            // Soft floating shadow underneath cassette while ejecting / dropping in
+            if (!isStaticRest)
+            {
+                using (GraphicsPath shP = Gfx.RoundRect(new RectangleF(shellR.X + 2f, shellR.Y + 6f, shellR.Width, shellR.Height), 10f))
+                using (SolidBrush shB = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(alpha * 92f), 0, 255), 0, 0, 0)))
+                {
+                    g.FillPath(shB, shP);
+                }
+            }
+
+            // Smoked translucent polycarbonate cassette housing
+            using (GraphicsPath sp = Gfx.RoundRect(shellR, 10f))
+            {
+                Color bodyTop = Color.FromArgb(Gfx.Clamp((int)(a * 0.96f), 0, 255), 32, 35, 43);
+                Color bodyBot = Color.FromArgb(Gfx.Clamp((int)(a * 0.98f), 0, 255), 18, 20, 26);
+                using (LinearGradientBrush bodyBr = new LinearGradientBrush(Gfx.Inset(shellR, -1f), bodyTop, bodyBot, 90f))
+                {
+                    g.FillPath(bodyBr, sp);
+                }
+                using (Pen outerRim = new Pen(Color.FromArgb(Gfx.Clamp((int)(a * 0.22f), 0, 255), 255, 255, 255), 1f))
+                {
+                    g.DrawPath(outerRim, sp);
+                }
+            }
+
+            // 4 tiny brushed metallic corner screws
+            float scPad = 6.5f;
+            float[] sxArr = new float[] { shellR.X + scPad, shellR.Right - scPad, shellR.X + scPad, shellR.Right - scPad };
+            float[] syArr = new float[] { shellR.Y + scPad, shellR.Y + scPad, shellR.Bottom - scPad, shellR.Bottom - scPad };
+            using (SolidBrush scFill = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(a * 0.55f), 0, 255), 110, 116, 128)))
+            using (Pen scSlot = new Pen(Color.FromArgb(Gfx.Clamp((int)(a * 0.72f), 0, 255), 20, 22, 28), 0.8f))
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    g.FillEllipse(scFill, sxArr[i] - 2f, syArr[i] - 2f, 4f, 4f);
+                    g.DrawLine(scSlot, sxArr[i] - 1.3f, syArr[i], sxArr[i] + 1.3f, syArr[i]);
+                }
+            }
+
+            // Top cover-colored paper label strip
+            RectangleF labelR = new RectangleF(shellR.X + 12f, shellR.Y + 7.5f, shellR.Width - 24f, 43.5f);
+            using (GraphicsPath lp = Gfx.RoundRect(labelR, 6f))
+            {
+                GraphicsState lClip = g.Save();
+                g.SetClip(lp);
+
+                Color labelBg = Gfx.Lerp(Color.FromArgb(255, 24, 26, 33), accent, 0.14f);
+                using (SolidBrush lb = new SolidBrush(Color.FromArgb(a, labelBg.R, labelBg.G, labelBg.B)))
+                {
+                    g.FillRectangle(lb, labelR);
+                }
+
+                // Bold top accent header band ("SIDE A" ... "C-60")
+                RectangleF stripeR = new RectangleF(labelR.X, labelR.Y, labelR.Width, 12f);
+                using (SolidBrush sb = new SolidBrush(Color.FromArgb(a, accent.R, accent.G, accent.B)))
+                {
+                    g.FillRectangle(sb, stripeR);
+                }
+                // Crisp bottom accent rule along label edge
+                using (SolidBrush rule = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(a * 0.85f), 0, 255), accent.R, accent.G, accent.B)))
+                {
+                    g.FillRectangle(rule, labelR.X, labelR.Bottom - 2f, labelR.Width, 2f);
+                }
+
+                Color stripeInk = Gfx.ContrastText(accent);
+                Color stripeCol = Color.FromArgb(a, stripeInk.R, stripeInk.G, stripeInk.B);
+                string rightTag = _muted ? "MUTE" : "C-60";
+                using (StringFormat lsf = new StringFormat(StringFormatFlags.NoWrap))
+                using (StringFormat rsf = new StringFormat(StringFormatFlags.NoWrap))
+                {
+                    lsf.Alignment = StringAlignment.Near; lsf.LineAlignment = StringAlignment.Center;
+                    rsf.Alignment = StringAlignment.Far; rsf.LineAlignment = StringAlignment.Center;
+                    RectangleF sLeft = new RectangleF(stripeR.X + 6f, stripeR.Y, stripeR.Width * 0.5f, stripeR.Height);
+                    RectangleF sRight = new RectangleF(stripeR.X + stripeR.Width * 0.5f, stripeR.Y, stripeR.Width * 0.5f - 6f, stripeR.Height);
+                    if (isStaticRest)
+                    {
+                        Gfx.DrawCrispText(g, "SIDE A", _fontTiny, stripeCol, sLeft, _scale, lsf);
+                        Gfx.DrawCrispText(g, rightTag, _fontTiny, stripeCol, sRight, _scale, rsf);
+                    }
+                    else
+                    {
+                        DrawGdiPlusLogicalText(g, "SIDE A", _fontTiny, stripeCol, sLeft, lsf);
+                        DrawGdiPlusLogicalText(g, rightTag, _fontTiny, stripeCol, sRight, rsf);
+                    }
+                }
+
+                // Track title + artist printed right on the cassette label
+                RectangleF titleR = new RectangleF(labelR.X + 7f, labelR.Y + 13f, labelR.Width - 14f, 15.5f);
+                RectangleF artistR = new RectangleF(labelR.X + 7f, labelR.Y + 27.5f, labelR.Width - 14f, 13f);
+                Color tCol = Color.FromArgb(Gfx.Clamp((int)(a * 0.96f), 0, 255), 246, 248, 252);
+                Color aCol = Color.FromArgb(Gfx.Clamp((int)(a * 0.72f), 0, 255), 184, 190, 202);
+                if (isStaticRest)
+                {
+                    double age = Math.Max(0.0, (now - _marqueeStartMs) / 1000.0);
+                    DrawClippedMarquee(g, title, _fontFlapTitle, tCol, titleR, 0f, age);
+                    DrawClippedMarquee(g, artist, _fontArtist, aCol, artistR, 0f, age);
+                }
+                else
+                {
+                    using (StringFormat tsf = new StringFormat(StringFormatFlags.NoWrap))
+                    {
+                        tsf.Alignment = StringAlignment.Near;
+                        tsf.LineAlignment = StringAlignment.Center;
+                        tsf.Trimming = StringTrimming.EllipsisCharacter;
+                        DrawGdiPlusLogicalText(g, title, _fontFlapTitle, tCol, titleR, tsf);
+                        DrawGdiPlusLogicalText(g, artist, _fontArtist, aCol, artistR, tsf);
+                    }
+                }
+
+                g.Restore(lClip);
+                using (Pen lRim = new Pen(Color.FromArgb(Gfx.Clamp((int)(a * 0.24f), 0, 255), 255, 255, 255), 0.85f))
+                {
+                    g.DrawPath(lRim, lp);
+                }
+            }
+
+            // Center dark smoked tape inspection window
+            RectangleF winR = new RectangleF(shellR.X + 26f, shellR.Y + 56f, shellR.Width - 52f, 42f);
+            float lx = winR.X + 37f;
+            float rx = winR.Right - 37f;
+            float ry = winR.Y + winR.Height * 0.5f;
+
+            using (GraphicsPath wp = Gfx.RoundRect(winR, 8f))
+            {
+                using (SolidBrush wBg = new SolidBrush(Color.FromArgb(a, 10, 11, 15)))
+                {
+                    g.FillPath(wBg, wp);
+                }
+
+                GraphicsState wClip = g.Save();
+                g.SetClip(wp);
+
+                // Wound ferric-oxide magnetic tape spools shifting left -> right with real song progress
+                float p = Gfx.Clamp01(progFrac);
+                float leftPackR = 13.5f + (1f - p) * 14.5f;
+                float rightPackR = 13.5f + p * 14.5f;
+
+                using (SolidBrush packBr = new SolidBrush(Color.FromArgb(a, 46, 35, 31)))
+                using (Pen packRing = new Pen(Color.FromArgb(Gfx.Clamp((int)(a * 0.45f), 0, 255), 76, 58, 50), 0.9f))
+                using (Pen packOuter = new Pen(Color.FromArgb(Gfx.Clamp((int)(a * 0.80f), 0, 255), 26, 20, 18), 1.1f))
+                {
+                    g.FillEllipse(packBr, lx - leftPackR, ry - leftPackR, leftPackR * 2f, leftPackR * 2f);
+                    g.DrawEllipse(packOuter, lx - leftPackR, ry - leftPackR, leftPackR * 2f, leftPackR * 2f);
+                    for (float r = 16.5f; r < leftPackR - 1.5f; r += 3.6f)
+                        g.DrawEllipse(packRing, lx - r, ry - r, r * 2f, r * 2f);
+
+                    g.FillEllipse(packBr, rx - rightPackR, ry - rightPackR, rightPackR * 2f, rightPackR * 2f);
+                    g.DrawEllipse(packOuter, rx - rightPackR, ry - rightPackR, rightPackR * 2f, rightPackR * 2f);
+                    for (float r = 16.5f; r < rightPackR - 1.5f; r += 3.6f)
+                        g.DrawEllipse(packRing, rx - r, ry - r, r * 2f, r * 2f);
+                }
+
+                // Thin tensioned magnetic tape ribbon running between the two spools
+                using (Pen ribbon = new Pen(Color.FromArgb(Gfx.Clamp((int)(a * 0.82f), 0, 255), 70, 54, 48), 1.5f))
+                {
+                    g.DrawLine(ribbon, lx, Math.Min(winR.Bottom - 2f, ry + leftPackR * 0.72f), rx, Math.Min(winR.Bottom - 2f, ry + rightPackR * 0.72f));
+                }
+
+                // Two spinning 6-spoke cassette reels
+                DrawSpokedReel(g, lx, ry, 11.2f, reelAngleDeg, a);
+                DrawSpokedReel(g, rx, ry, 11.2f, reelAngleDeg * 1.16, a);
+
+                // Center window tape meter ticks
+                float midX = winR.X + winR.Width * 0.5f;
+                using (Pen tickP = new Pen(Color.FromArgb(Gfx.Clamp((int)(a * 0.28f), 0, 255), 220, 226, 238), 1f))
+                {
+                    for (int i = -2; i <= 2; i++)
+                    {
+                        float tx = midX + i * 7.5f;
+                        float th = (i == 0) ? 7f : 4.5f;
+                        g.DrawLine(tickP, tx, ry - th * 0.5f, tx, ry + th * 0.5f);
+                    }
+                }
+
+                // Subtle smoked acrylic reflection streak across top-left of window
+                using (Pen glint = new Pen(Color.FromArgb(Gfx.Clamp((int)(a * 0.10f), 0, 255), 255, 255, 255), 5f))
+                {
+                    g.DrawLine(glint, winR.X + 8f, winR.Y - 4f, winR.X - 6f, winR.Bottom + 4f);
+                    g.DrawLine(glint, winR.X + 22f, winR.Y - 4f, winR.X + 8f, winR.Bottom + 4f);
+                }
+
+                g.Restore(wClip);
+                using (Pen wRim = new Pen(Color.FromArgb(Gfx.Clamp((int)(a * 0.24f), 0, 255), 255, 255, 255), 1f))
+                {
+                    g.DrawPath(wRim, wp);
+                }
+            }
+
+            // Bottom molded trapezoid tape-head lip
+            float trapWBot = 142f;
+            float trapWTop = 122f;
+            float trapH = 14f;
+            float trapCx = shellR.X + shellR.Width * 0.5f;
+            PointF[] trap = new PointF[]
+            {
+                new PointF(trapCx - trapWBot * 0.5f, shellR.Bottom - 0.5f),
+                new PointF(trapCx - trapWTop * 0.5f, shellR.Bottom - trapH),
+                new PointF(trapCx + trapWTop * 0.5f, shellR.Bottom - trapH),
+                new PointF(trapCx + trapWBot * 0.5f, shellR.Bottom - 0.5f)
+            };
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)(a * 0.96f), 0, 255), 14, 16, 21)))
+            using (Pen tp = new Pen(Color.FromArgb(Gfx.Clamp((int)(a * 0.18f), 0, 255), 255, 255, 255), 0.9f))
+            {
+                g.FillPolygon(tb, trap);
+                g.DrawPolygon(tp, trap);
+            }
+            // Alignment pin holes & tape head opening
+            using (SolidBrush pinH = new SolidBrush(Color.FromArgb(a, 7, 8, 11)))
+            {
+                g.FillEllipse(pinH, trapCx - 42f, shellR.Bottom - 9.5f, 5.2f, 5.2f);
+                g.FillEllipse(pinH, trapCx + 36.8f, shellR.Bottom - 9.5f, 5.2f, 5.2f);
+                g.FillRectangle(pinH, trapCx - 12f, shellR.Bottom - 9f, 24f, 5f);
+            }
+
+            g.Restore(shellSt);
+        }
+
+        private void DrawCassetteLayout(Graphics g, RectangleF card, Color accent, double now)
+        {
+            DrawGlassCard(g, card, card, 20f);
+
+            float extra = CurrentExtraH;
+            RectangleF top = new RectangleF(card.X, card.Y, card.Width, card.Height - extra);
+            RectangleF bayR = new RectangleF(top.X + 14f, top.Y + 12f, top.Width - 28f, 118f);
+
+            bool swapping = (_cassSwapT < 1f);
+
+            // Recessed deck bay cavity + metallic drive spindles (revealed dramatically while swapping cassettes!)
+            if (!IsTransparentBg || swapping)
+            {
+                int bayAlpha = IsTransparentBg ? 155 : 220;
+                using (GraphicsPath bp = Gfx.RoundRect(Gfx.Inset(bayR, -1.5f), 11f))
+                using (SolidBrush bBg = new SolidBrush(Color.FromArgb(bayAlpha, 9, 10, 14)))
+                using (Pen bRim = new Pen(Color.FromArgb(IsTransparentBg ? 36 : 24, 255, 255, 255), 1f))
+                {
+                    g.FillPath(bBg, bp);
+                    g.DrawPath(bRim, bp);
+                }
+
+                // Brushed metallic drive capstans inside bay
+                float spY = bayR.Y + 77f;
+                float spLx = bayR.X + 63f;
+                float spRx = bayR.Right - 63f;
+                using (SolidBrush hub = new SolidBrush(Color.FromArgb(bayAlpha, 56, 60, 70)))
+                using (SolidBrush core = new SolidBrush(Color.FromArgb(bayAlpha, 165, 172, 186)))
+                {
+                    g.FillEllipse(hub, spLx - 10f, spY - 10f, 20f, 20f);
+                    g.FillEllipse(core, spLx - 4f, spY - 4f, 8f, 8f);
+                    g.FillEllipse(hub, spRx - 10f, spY - 10f, 20f, 20f);
+                    g.FillEllipse(core, spRx - 4f, spY - 4f, 8f, 8f);
+                }
+                // Magnetic tape head block at bottom center of bay
+                using (SolidBrush head = new SolidBrush(Color.FromArgb(bayAlpha, 44, 48, 56)))
+                {
+                    g.FillRectangle(head, bayR.X + bayR.Width * 0.5f - 22f, bayR.Bottom - 11f, 44f, 8f);
+                }
+            }
+
+            string curTitle;
+            string curArtist;
+            if (_moveMode)
+            {
+                curTitle = Lang.T("osd.dragplace");
+                curArtist = "Spotify";
+            }
+            else if (ShouldShowTrackRow)
+            {
+                curTitle = _isPreviewTrack ? "Midnight City" : (_track.Title ?? "Spotify");
+                curArtist = _isPreviewTrack ? "M83" : (_track.Artist ?? "");
+                if (!_isPreviewTrack && !_track.IsPlaying)
+                    curArtist = string.IsNullOrEmpty(curArtist) ? Lang.T("osd.paused") : (curArtist + " · " + Lang.T("osd.paused"));
+                else if (string.IsNullOrEmpty(curArtist)) curArtist = "Spotify";
+            }
+            else
+            {
+                curTitle = _hovered ? Lang.T("osd.dragmove") : "Spotify";
+                curArtist = _muted ? Lang.T("osd.muted") : "Cassette Deck";
+            }
+
+            if (swapping)
+            {
+                float t = _cassSwapT;
+                // Clip bottom flush to the bay floor while allowing headroom above card.Y so tape visibly pops OUT!
+                GraphicsState swapClip = g.Save();
+                g.SetClip(new RectangleF(card.X - 20f, card.Y - 24f, card.Width + 40f, (bayR.Bottom + 3f) - (card.Y - 24f)));
+
+                // Outgoing old cassette pops up & ejects out keeping old cover color, title & tape state
+                if (t < 0.50f)
+                {
+                    float dy, dx, tilt, al;
+                    if (t < 0.14f)
+                    {
+                        float pPop = Gfx.EaseOutCubic(t / 0.14f);
+                        dy = -6.0f * pPop;
+                        dx = _cassSwapDir * 2.5f * pPop;
+                        tilt = -_cassSwapDir * 1.6f * pPop;
+                        al = 1f;
+                    }
+                    else
+                    {
+                        float pOut = Gfx.Clamp01((t - 0.14f) / 0.36f);
+                        float eOut = Gfx.EaseInCubic(pOut);
+                        dy = -6.0f - 32f * eOut;
+                        dx = _cassSwapDir * (2.5f + 20f * eOut);
+                        tilt = -_cassSwapDir * (1.6f + 6.8f * pOut);
+                        al = 1f - eOut;
+                    }
+                    RectangleF outR = new RectangleF(bayR.X + dx, bayR.Y + dy, bayR.Width, bayR.Height);
+                    DrawCassetteShell(g, outR, _cassOutAccent, _cassOutTitle ?? "Spotify", _cassOutArtist ?? "Spotify",
+                        _cassOutProg, _cassOutAngle, al, tilt, now, false);
+                }
+
+                // Incoming new cassette drops smoothly into bay and clicks shut
+                if (t > 0.48f)
+                {
+                    float dy, dx, tilt, al;
+                    if (t < 0.86f)
+                    {
+                        float pIn = Gfx.Clamp01((t - 0.48f) / 0.38f);
+                        float rem = 1f - Gfx.EaseOutCubic(pIn);
+                        dy = -26f * rem;
+                        dx = -_cassSwapDir * 14f * rem;
+                        tilt = _cassSwapDir * 4.8f * rem;
+                        al = Gfx.Clamp01(pIn * 1.65f);
+                    }
+                    else
+                    {
+                        float pLock = Gfx.Clamp01((t - 0.86f) / 0.14f);
+                        dy = (float)Math.Sin(pLock * Math.PI) * 2.4f;
+                        dx = 0f;
+                        tilt = 0f;
+                        al = 1f;
+                    }
+                    RectangleF inR = new RectangleF(bayR.X + dx, bayR.Y + dy, bayR.Width, bayR.Height);
+                    DrawCassetteShell(g, inR, accent, curTitle, curArtist,
+                        CurrentCassetteProgress(), _cassReelAngle, al, tilt, now, false);
+                }
+
+                g.Restore(swapClip);
+            }
+            else
+            {
+                DrawCassetteShell(g, bayR, accent, curTitle, curArtist, CurrentCassetteProgress(), _cassReelAngle, 1f, 0f, now, true);
+            }
+
+            // Brief media flash over the tape window
+            if (_icon != OsdIcon.Volume && now < _mediaOverlayUntilMs && !swapping)
+            {
+                RectangleF winFlash = new RectangleF(bayR.X + 26f, bayR.Y + 56f, bayR.Width - 52f, 42f);
+                using (GraphicsPath wp = Gfx.RoundRect(winFlash, 8f))
+                {
+                    GraphicsState ms = g.Save();
+                    g.SetClip(wp);
+                    DrawBadgeMediaOverlay(g, winFlash, now);
+                    g.Restore(ms);
+                }
+            }
+
+            // Bottom Linear Studio Volume Fader (or Done button in Move mode)
+            if (_moveMode)
+            {
+                DrawDoneButton(g, GetDoneButtonRect());
+            }
+            else
+            {
+                float faderRowY = top.Bottom - 31f;
+                string vt = _muted ? Lang.T("osd.muted") : ((int)Math.Round(_displayVolume * 100f)).ToString() + "%";
+                float vw = Gfx.MeasureCrispWidth(g, vt, _fontDialSub, _scale);
+
+                // Left tiny "VOL" label
+                using (StringFormat lsf = new StringFormat(StringFormatFlags.NoWrap))
+                {
+                    lsf.Alignment = StringAlignment.Near;
+                    lsf.LineAlignment = StringAlignment.Center;
+                    Gfx.DrawCrispText(g, "VOL", _fontTiny,
+                        IsTransparentBg ? Color.FromArgb(220, 232, 238, 246) : Color.FromArgb(148, 162, 170, 184),
+                        new RectangleF(top.X + 14f, faderRowY + 1f, 28f, 18f), _scale, lsf);
+                }
+
+                float faderLeft = top.X + 42f;
+                float faderRight = top.Right - 14f - vw - 10f;
+                float faderW = Math.Max(60f, faderRight - faderLeft);
+                float trackH = 4.5f + _volBarSp * 1.1f;
+                float faderMidY = faderRowY + 10f;
+                RectangleF grooveR = new RectangleF(faderLeft, faderMidY - trackH * 0.5f, faderW, trackH);
+                _volBarRect = new RectangleF(faderLeft, faderRowY + 2f, faderW, 16f);
+
+                // Subtle recessed studio fader scale ticks
+                using (Pen tickPen = new Pen(Color.FromArgb(IsTransparentBg ? 95 : 36, 255, 255, 255), 0.9f))
+                {
+                    for (int i = 0; i <= 8; i++)
+                    {
+                        float tx = faderLeft + (faderW * i) / 8f;
+                        float tl = (i % 4 == 0) ? 3.5f : 2.2f;
+                        g.DrawLine(tickPen, tx, faderMidY - 5.5f - tl, tx, faderMidY - 5.5f);
+                        g.DrawLine(tickPen, tx, faderMidY + 5.5f, tx, faderMidY + 5.5f + tl);
+                    }
+                }
+
+                // Recessed fader groove
+                using (GraphicsPath gp = Gfx.RoundRect(grooveR, trackH * 0.5f))
+                using (SolidBrush gb = new SolidBrush(IsTransparentBg ? Color.FromArgb(145, 22, 25, 32) : Color.FromArgb(190, 9, 10, 14)))
+                using (Pen gRim = new Pen(Color.FromArgb(IsTransparentBg ? 68 : 28, 255, 255, 255), 0.85f))
+                {
+                    g.FillPath(gb, gp);
+                    g.DrawPath(gRim, gp);
+                }
+
+                float vol = Gfx.Clamp01(_displayVolume);
+                float fillW = faderW * vol;
+                if (fillW > 1f)
+                {
+                    RectangleF fillR = new RectangleF(grooveR.X, grooveR.Y, Math.Max(trackH, fillW), trackH);
+                    using (GraphicsPath fp = Gfx.RoundRect(fillR, trackH * 0.5f))
+                    using (SolidBrush fb = new SolidBrush(accent))
+                    {
+                        g.FillPath(fb, fp);
+                    }
+                }
+
+                // Machined rectangular studio fader cap
+                float capW = 12f + _volBarSp * 1.6f + Math.Max(0f, _volPop) * 5f;
+                float capH = 14f + _volBarSp * 1.4f + Math.Max(0f, _volPop) * 5f;
+                float capCx = faderLeft + fillW;
+                RectangleF capR = new RectangleF(capCx - capW * 0.5f, faderMidY - capH * 0.5f, capW, capH);
+                using (GraphicsPath cSh = Gfx.RoundRect(new RectangleF(capR.X + 0.5f, capR.Y + 1.8f, capR.Width, capR.Height), 3f))
+                using (SolidBrush sBr = new SolidBrush(Color.FromArgb(110, 0, 0, 0)))
+                {
+                    g.FillPath(sBr, cSh);
+                }
+                using (GraphicsPath cp = Gfx.RoundRect(capR, 3f))
+                using (LinearGradientBrush capBr = new LinearGradientBrush(Gfx.Inset(capR, -1f),
+                    Color.FromArgb(255, 76, 82, 94), Color.FromArgb(255, 32, 35, 42), 90f))
+                using (Pen capRim = new Pen(Color.FromArgb((int)(120 + 80 * _volBarHov), 255, 255, 255), 0.9f))
+                {
+                    g.FillPath(capBr, cp);
+                    g.DrawPath(capRim, cp);
+                }
+                // Crisp center index notch on fader cap
+                using (Pen notch = new Pen(Gfx.Lerp(Color.White, accent, 0.35f), 1.6f))
+                {
+                    g.DrawLine(notch, capCx, capR.Y + 2.5f, capCx, capR.Bottom - 2.5f);
+                }
+
+                // Right live volume %
+                using (StringFormat vsf = new StringFormat(StringFormatFlags.NoWrap))
+                {
+                    vsf.Alignment = StringAlignment.Far;
+                    vsf.LineAlignment = StringAlignment.Center;
+                    Color vc = Gfx.Lerp(Color.FromArgb(230, 234, 240), Color.White, Math.Max(_volBarHov, Gfx.Clamp01(Math.Abs(_volPop) * 6f)));
+                    float vtScale = 1f + _volPop * 0.85f + _volBarSp * 0.06f;
+                    Gfx.DrawScaledText(g, vt, _fontDialSub, vc,
+                        new RectangleF(faderRight - 4f, faderRowY + 1f, top.Right - 14f - faderRight + 4f, 18f), _scale, vsf, vtScale);
+                }
+            }
+
+            if (extra > 1f) DrawFooterRows(g, card, top.Bottom, 14f, accent);
+        }
+
+        #endregion
+
+        #region Layout 8: Split-Flap Display (3D Perspective Flipping Cover + Rapid Track Cascade + Independent Volume Digits)
+
+        private void SyncSplitFlapVolumeDigits(bool immediate)
+        {
+            int volInt = Gfx.Clamp((int)Math.Round(_displayVolume * 100f), 0, 100);
+            string key = _muted ? "--" : (volInt >= 100 ? "100" : volInt.ToString("00"));
+            if (immediate || string.IsNullOrEmpty(_flapLastVolKey))
+            {
+                _flapLastVolKey = key;
+                _flapVolCount = key.Length;
+                for (int i = 0; i < 3; i++)
+                {
+                    string ch = (i < key.Length) ? key.Substring(i, 1) : "";
+                    _flapVolOld[i] = ch;
+                    _flapVolCur[i] = ch;
+                    _flapVolT[i] = 1f;
+                    _flapVolDelay[i] = 0f;
+                }
+                return;
+            }
+            if (string.Equals(key, _flapLastVolKey, StringComparison.Ordinal)) return;
+
+            bool lenChanged = (key.Length != _flapVolCount);
+            _flapLastVolKey = key;
+            _flapVolCount = key.Length;
+            int staggerIdx = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                string nextCh = (i < key.Length) ? key.Substring(i, 1) : "";
+                if (i >= key.Length)
+                {
+                    _flapVolOld[i] = "";
+                    _flapVolCur[i] = "";
+                    _flapVolT[i] = 1f;
+                    _flapVolDelay[i] = 0f;
+                    continue;
+                }
+                if (lenChanged || !string.Equals(nextCh, _flapVolCur[i], StringComparison.Ordinal))
+                {
+                    string prevCh = string.IsNullOrEmpty(_flapVolCur[i]) ? "0" : _flapVolCur[i];
+                    bool alreadyFlipping = (_flapVolT[i] < 0.98f);
+                    _flapVolOld[i] = prevCh;
+                    _flapVolCur[i] = nextCh;
+                    _flapVolT[i] = alreadyFlipping ? 0.16f : 0f;
+                    _flapVolDelay[i] = alreadyFlipping ? 0f : (staggerIdx * 0.024f);
+                    staggerIdx++;
+                }
+            }
+        }
+
+        private static string BuildSolariDrumText(string oldTxt, string newTxt, int step)
+        {
+            const string Drum = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+            string a = string.IsNullOrEmpty(oldTxt) ? "SPOTIFY" : oldTxt;
+            string b = string.IsNullOrEmpty(newTxt) ? "SPOTIFY" : newTxt;
+            int len = (step == 1)
+                ? Math.Max(4, Math.Min(22, (a.Length * 2 + b.Length) / 3))
+                : Math.Max(4, Math.Min(22, (a.Length + b.Length * 2) / 3));
+            char[] buf = new char[len];
+            for (int i = 0; i < len; i++)
+            {
+                char refCh = (step == 1)
+                    ? (i < a.Length ? a[i] : (i < b.Length ? b[i] : ' '))
+                    : (i < b.Length ? b[i] : (i < a.Length ? a[i] : ' '));
+                if (refCh == ' ' || refCh == '-' || refCh == '(' || refCh == ')')
+                {
+                    buf[i] = refCh;
+                    continue;
+                }
+                char upper = char.ToUpperInvariant(refCh);
+                int idx = Drum.IndexOf(upper);
+                if (idx < 0) idx = (i * 7 + step * 5) % Drum.Length;
+                int shift = (step == 1) ? (5 + (i % 4) * 3) : (2 + (i % 3) * 2);
+                char nextC = Drum[(idx + shift) % Drum.Length];
+                buf[i] = char.IsLower(refCh) ? char.ToLowerInvariant(nextC) : nextC;
+            }
+            return new string(buf);
+        }
+
+        private void BeginSplitFlapTrackCascade(string newTitle, string newArtist)
+        {
+            _flapTrackOldTitle = _isPreviewTrack ? "Midnight City" : (_track.Title ?? "Spotify");
+            _flapTrackOldArtist = _isPreviewTrack ? "M83" : (_track.Artist ?? "Spotify");
+            _flapTrackDrum1 = BuildSolariDrumText(_flapTrackOldTitle, newTitle, 1);
+            _flapTrackDrum2 = BuildSolariDrumText(_flapTrackOldTitle, newTitle, 2);
+            _flapTrackT = 0f;
+        }
+
+        private void BeginSplitFlapCoverFlip(bool twoStage, Bitmap srcOldCover)
+        {
+            if (_flapOutCover != null) { _flapOutCover.Dispose(); _flapOutCover = null; }
+            if (srcOldCover != null)
+            {
+                try { _flapOutCover = (Bitmap)srcOldCover.Clone(); } catch { _flapOutCover = null; }
+            }
+            _flapCoverTwoStage = twoStage;
+            _flapCoverWaitingArt = twoStage;
+            _flapCoverStartMs = _clock.Elapsed.TotalMilliseconds;
+            _flapCoverT = 0f;
+        }
+
+        private static void FillSplitFlapPlate(Graphics g, RectangleF r, float rad, bool topHalf, int darkOverlayAlpha, Color rimAccent, float rimBoost)
+        {
+            using (GraphicsPath p = Gfx.RoundRect(r, rad))
+            {
+                Color c1 = topHalf ? Color.FromArgb(248, 30, 34, 42) : Color.FromArgb(248, 22, 25, 32);
+                Color c2 = topHalf ? Color.FromArgb(248, 23, 26, 33) : Color.FromArgb(248, 17, 19, 25);
+                using (LinearGradientBrush br = new LinearGradientBrush(Gfx.Inset(r, -1f), c1, c2, 90f))
+                {
+                    g.FillPath(br, p);
+                }
+                if (darkOverlayAlpha > 2)
+                {
+                    using (SolidBrush ov = new SolidBrush(Color.FromArgb(Gfx.Clamp(darkOverlayAlpha, 0, 210), 0, 0, 0)))
+                    {
+                        g.FillPath(ov, p);
+                    }
+                }
+                Color rimCol = (rimBoost > 0.02f)
+                    ? Gfx.Lerp(Color.FromArgb(46, 255, 255, 255), Gfx.WithA(rimAccent, 135), rimBoost)
+                    : Color.FromArgb(42, 255, 255, 255);
+                using (Pen rim = new Pen(rimCol, 0.9f))
+                {
+                    g.DrawPath(rim, p);
+                }
+            }
+        }
+
+        private static void DrawSplitFlapHingeOverlay(Graphics g, RectangleF r, bool strong)
+        {
+            float midY = r.Y + r.Height * 0.5f;
+            using (Pen seam = new Pen(Color.FromArgb(strong ? 188 : 54, 4, 5, 8), strong ? 1.35f : 1.0f))
+            {
+                g.DrawLine(seam, r.X + 0.8f, midY, r.Right - 0.8f, midY);
+            }
+            using (Pen hl = new Pen(Color.FromArgb(strong ? 26 : 14, 255, 255, 255), 0.7f))
+            {
+                g.DrawLine(hl, r.X + 1.5f, midY + 1.0f, r.Right - 1.5f, midY + 1.0f);
+            }
+            // Tiny brushed-steel mechanical hinge pins on left & right sides
+            using (SolidBrush pin = new SolidBrush(Color.FromArgb(strong ? 165 : 110, 168, 176, 190)))
+            {
+                g.FillRectangle(pin, r.X - 0.5f, midY - 2.3f, 2.2f, 4.6f);
+                g.FillRectangle(pin, r.Right - 1.7f, midY - 2.3f, 2.2f, 4.6f);
+            }
+        }
+
+        private void DrawSplitFlapTextTile(Graphics g, RectangleF tileR, string oldText, string curText, float flipT, Font physFont, Color textColor, StringAlignment align, float textPadX, bool allowMarquee, double marqueeAgeSec, float rad, Color rimAccent, float rimBoost, float textScaleX, bool strongHinge)
+        {
+            // Subtle outer recessed bay shadow
+            using (GraphicsPath bayP = Gfx.RoundRect(Gfx.Inset(tileR, -0.8f), rad + 0.6f))
+            using (SolidBrush bayB = new SolidBrush(Color.FromArgb(IsTransparentBg ? 150 : 185, 7, 8, 11)))
+            {
+                g.FillPath(bayB, bayP);
+            }
+
+            float midY = tileR.Y + tileR.Height * 0.5f;
+            RectangleF topClip = new RectangleF(tileR.X - 1f, tileR.Y - 1f, tileR.Width + 2f, tileR.Height * 0.5f + 1.2f);
+            RectangleF botClip = new RectangleF(tileR.X - 1f, midY, tileR.Width + 2f, tileR.Height * 0.5f + 1.2f);
+            RectangleF textR = new RectangleF(tileR.X + textPadX, tileR.Y, Math.Max(8f, tileR.Width - textPadX * 2f), tileR.Height);
+
+            using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                sf.Alignment = align;
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+
+                if (flipT >= 0.995f)
+                {
+                    // Stationary resting tile — split shading + razor-sharp ClearType / marquee text!
+                    GraphicsState ts = g.Save();
+                    g.SetClip(topClip);
+                    FillSplitFlapPlate(g, tileR, rad, true, 0, rimAccent, rimBoost);
+                    g.Restore(ts);
+
+                    GraphicsState bs = g.Save();
+                    g.SetClip(botClip);
+                    FillSplitFlapPlate(g, tileR, rad, false, 0, rimAccent, rimBoost);
+                    g.Restore(bs);
+
+                    if (allowMarquee)
+                    {
+                        float lh = physFont.GetHeight(g) / _scale;
+                        RectangleF mqR = new RectangleF(textR.X, textR.Y + (textR.Height - lh) * 0.5f, textR.Width, lh + 2f);
+                        DrawClippedMarquee(g, curText, physFont, textColor, mqR, 0f, marqueeAgeSec);
+                    }
+                    else if (Math.Abs(textScaleX - 1f) > 0.01f)
+                    {
+                        Gfx.DrawScaledText(g, curText, physFont, textColor, textR, _scale, sf, textScaleX);
+                    }
+                    else
+                    {
+                        Gfx.DrawCrispText(g, curText, physFont, textColor, textR, _scale, sf);
+                    }
+
+                    DrawSplitFlapHingeOverlay(g, tileR, strongHinge);
+                    return;
+                }
+
+                // 1) Stationary TOP half shows NEW text (revealed as old top flap folds away)
+                GraphicsState stTop = g.Save();
+                g.SetClip(topClip);
+                FillSplitFlapPlate(g, tileR, rad, true, 0, rimAccent, rimBoost);
+                if (Math.Abs(textScaleX - 1f) > 0.01f)
+                {
+                    float tcx = textR.X + textR.Width * 0.5f;
+                    float tcy = textR.Y + textR.Height * 0.5f;
+                    g.TranslateTransform(tcx, tcy);
+                    g.ScaleTransform(textScaleX, textScaleX);
+                    g.TranslateTransform(-tcx, -tcy);
+                }
+                DrawGdiPlusLogicalText(g, curText, physFont, textColor, textR, sf);
+                g.Restore(stTop);
+
+                // 2) Stationary BOTTOM half shows OLD text (until new bottom flap lands on top of it)
+                GraphicsState stBot = g.Save();
+                g.SetClip(botClip);
+                FillSplitFlapPlate(g, tileR, rad, false, 0, rimAccent, rimBoost);
+                if (Math.Abs(textScaleX - 1f) > 0.01f)
+                {
+                    float tcx = textR.X + textR.Width * 0.5f;
+                    float tcy = textR.Y + textR.Height * 0.5f;
+                    g.TranslateTransform(tcx, tcy);
+                    g.ScaleTransform(textScaleX, textScaleX);
+                    g.TranslateTransform(-tcx, -tcy);
+                }
+                DrawGdiPlusLogicalText(g, oldText, physFont, textColor, textR, sf);
+                g.Restore(stBot);
+
+                // 3) Active 3D perspective folding flap rotating around midY
+                if (flipT < 0.5f)
+                {
+                    float p = flipT * 2f; // 0..1
+                    float scaleY = Math.Max(0.03f, (float)Math.Cos(p * Math.PI * 0.5));
+                    int shadeA = (int)((1f - scaleY) * 145f);
+
+                    GraphicsState fl = g.Save();
+                    g.SetClip(topClip);
+                    g.TranslateTransform(0f, midY);
+                    g.ScaleTransform(1f, scaleY);
+                    g.TranslateTransform(0f, -midY);
+                    FillSplitFlapPlate(g, tileR, rad, true, shadeA, rimAccent, rimBoost);
+                    if (Math.Abs(textScaleX - 1f) > 0.01f)
+                    {
+                        float tcx = textR.X + textR.Width * 0.5f;
+                        float tcy = textR.Y + textR.Height * 0.5f;
+                        g.TranslateTransform(tcx, tcy);
+                        g.ScaleTransform(textScaleX, textScaleX);
+                        g.TranslateTransform(-tcx, -tcy);
+                    }
+                    Color flInk = Color.FromArgb(Gfx.Clamp((int)(textColor.A * (0.45f + 0.55f * scaleY)), 0, 255), textColor.R, textColor.G, textColor.B);
+                    DrawGdiPlusLogicalText(g, oldText, physFont, flInk, textR, sf);
+                    g.Restore(fl);
+                }
+                else
+                {
+                    float p = (flipT - 0.5f) * 2f; // 0..1
+                    float scaleY = Math.Max(0.03f, (float)Math.Sin(p * Math.PI * 0.5));
+
+                    // Cast shadow onto lower stationary flap as new flap swings down
+                    GraphicsState shSt = g.Save();
+                    g.SetClip(botClip);
+                    float shH = Math.Min(tileR.Height * 0.5f, scaleY * tileR.Height * 0.5f + 4f);
+                    using (SolidBrush castSh = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)((1f - p) * 115f), 0, 255), 0, 0, 0)))
+                    {
+                        g.FillRectangle(castSh, tileR.X, midY, tileR.Width, shH);
+                    }
+                    g.Restore(shSt);
+
+                    // Unfolding bottom half of NEW text
+                    int shadeA = (int)((1f - scaleY) * 95f);
+                    GraphicsState fl = g.Save();
+                    g.SetClip(botClip);
+                    g.TranslateTransform(0f, midY);
+                    g.ScaleTransform(1f, scaleY);
+                    g.TranslateTransform(0f, -midY);
+                    FillSplitFlapPlate(g, tileR, rad, false, shadeA, rimAccent, rimBoost);
+                    if (Math.Abs(textScaleX - 1f) > 0.01f)
+                    {
+                        float tcx = textR.X + textR.Width * 0.5f;
+                        float tcy = textR.Y + textR.Height * 0.5f;
+                        g.TranslateTransform(tcx, tcy);
+                        g.ScaleTransform(textScaleX, textScaleX);
+                        g.TranslateTransform(-tcx, -tcy);
+                    }
+                    DrawGdiPlusLogicalText(g, curText, physFont, textColor, textR, sf);
+                    // Crisp specular catch-light along the falling bottom edge
+                    using (Pen edgeGlint = new Pen(Color.FromArgb(Gfx.Clamp((int)((1f - p) * 85f), 0, 255), 255, 255, 255), 1.0f))
+                    {
+                        g.DrawLine(edgeGlint, tileR.X + 2f, tileR.Bottom - 0.8f, tileR.Right - 2f, tileR.Bottom - 0.8f);
+                    }
+                    g.Restore(fl);
+                }
+            }
+
+            DrawSplitFlapHingeOverlay(g, tileR, true);
+        }
+
+        private void DrawCoverHalfContent(Graphics g, RectangleF r, Bitmap bmp, bool blankDrumCard)
+        {
+            using (GraphicsPath clip = Gfx.RoundRect(r, 8f))
+            {
+                GraphicsState st = g.Save();
+                g.SetClip(clip, CombineMode.Intersect);
+                if (blankDrumCard)
+                {
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(255, 20, 22, 28))) g.FillRectangle(br, r);
+                    using (Pen stripe = new Pen(Color.FromArgb(24, 255, 255, 255), 1f))
+                    {
+                        g.DrawLine(stripe, r.X + 8f, r.Y + r.Height * 0.5f, r.Right - 8f, r.Y + r.Height * 0.5f);
+                    }
+                }
+                else if (bmp != null)
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(bmp, r);
+                    g.InterpolationMode = InterpolationMode.Bilinear;
+                }
+                else
+                {
+                    using (LinearGradientBrush pg = new LinearGradientBrush(Gfx.Inset(r, -1f),
+                        Color.FromArgb(255, 88, 62, 146), Color.FromArgb(255, 28, 42, 74), 45f))
+                    {
+                        g.FillRectangle(pg, r);
+                    }
+                    using (SolidBrush sun = new SolidBrush(Color.FromArgb(140, 224, 128, 168)))
+                    {
+                        g.FillEllipse(sun, r.X + r.Width * 0.25f, r.Y + r.Height * 0.22f, r.Width * 0.5f, r.Height * 0.5f);
+                    }
+                }
+                g.Restore(st);
+            }
+        }
+
+        private void DrawSplitFlapCoverTile(Graphics g, RectangleF covR, double now)
+        {
+            // Recessed mechanical cover frame
+            using (GraphicsPath bayP = Gfx.RoundRect(Gfx.Inset(covR, -1f), 9f))
+            using (SolidBrush bayB = new SolidBrush(Color.FromArgb(IsTransparentBg ? 155 : 190, 7, 8, 11)))
+            {
+                g.FillPath(bayB, bayP);
+            }
+
+            if (_flapCoverT >= 0.995f)
+            {
+                RectangleF imgR = _coverZoom > 0.005f ? Gfx.Inset(covR, -covR.Width * 0.035f * _coverZoom) : covR;
+                using (GraphicsPath clip = Gfx.RoundRect(covR, 8f))
+                {
+                    GraphicsState st = g.Save();
+                    g.SetClip(clip);
+                    DrawCoverHalfContent(g, imgR, _cover, false);
+                    bool mediaFlash = (_icon != OsdIcon.Volume && now < _mediaOverlayUntilMs) || _muteBlend > 0.05f;
+                    if (mediaFlash) DrawBadgeMediaOverlay(g, covR, now);
+                    g.Restore(st);
+                    using (Pen border = new Pen(Color.FromArgb((int)(46 + 26 * _coverZoom), 255, 255, 255), 0.95f))
+                        g.DrawPath(border, clip);
+                }
+                DrawSplitFlapHingeOverlay(g, covR, false);
+                return;
+            }
+
+            // Determine sub-flip old/new bitmaps (2-stage track change flips old -> drum card -> new; 1-stage flips old -> new)
+            Bitmap oldBmp;
+            Bitmap newBmp;
+            bool oldBlank = false;
+            bool newBlank = false;
+            float subT;
+            if (_flapCoverTwoStage)
+            {
+                if (_flapCoverT < 0.48f)
+                {
+                    oldBmp = _flapOutCover;
+                    newBmp = null;
+                    newBlank = true;
+                    subT = Gfx.Clamp01(_flapCoverT / 0.48f);
+                }
+                else
+                {
+                    oldBmp = null;
+                    oldBlank = true;
+                    newBmp = _cover;
+                    subT = Gfx.Clamp01((_flapCoverT - 0.48f) / 0.52f);
+                }
+            }
+            else
+            {
+                oldBmp = _flapOutCover ?? _prevCover;
+                newBmp = _cover;
+                subT = Gfx.Clamp01(_flapCoverT);
+            }
+
+            float midY = covR.Y + covR.Height * 0.5f;
+            RectangleF topClip = new RectangleF(covR.X - 1f, covR.Y - 1f, covR.Width + 2f, covR.Height * 0.5f + 1.2f);
+            RectangleF botClip = new RectangleF(covR.X - 1f, midY, covR.Width + 2f, covR.Height * 0.5f + 1.2f);
+
+            // Stationary TOP = new cover, Stationary BOTTOM = old cover
+            GraphicsState tSt = g.Save();
+            g.SetClip(topClip);
+            DrawCoverHalfContent(g, covR, newBmp, newBlank);
+            g.Restore(tSt);
+
+            GraphicsState bSt = g.Save();
+            g.SetClip(botClip);
+            DrawCoverHalfContent(g, covR, oldBmp, oldBlank);
+            g.Restore(bSt);
+
+            if (subT < 0.5f)
+            {
+                float p = subT * 2f;
+                float scaleY = Math.Max(0.03f, (float)Math.Cos(p * Math.PI * 0.5));
+                GraphicsState fl = g.Save();
+                g.SetClip(topClip);
+                g.TranslateTransform(0f, midY);
+                g.ScaleTransform(1f, scaleY);
+                g.TranslateTransform(0f, -midY);
+                DrawCoverHalfContent(g, covR, oldBmp, oldBlank);
+                using (GraphicsPath cp = Gfx.RoundRect(covR, 8f))
+                using (SolidBrush sh = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)((1f - scaleY) * 150f), 0, 255), 0, 0, 0)))
+                    g.FillPath(sh, cp);
+                g.Restore(fl);
+            }
+            else
+            {
+                float p = (subT - 0.5f) * 2f;
+                float scaleY = Math.Max(0.03f, (float)Math.Sin(p * Math.PI * 0.5));
+                GraphicsState shSt = g.Save();
+                g.SetClip(botClip);
+                using (SolidBrush cast = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)((1f - p) * 115f), 0, 255), 0, 0, 0)))
+                    g.FillRectangle(cast, covR.X, midY, covR.Width, scaleY * covR.Height * 0.5f + 3f);
+                g.Restore(shSt);
+
+                GraphicsState fl = g.Save();
+                g.SetClip(botClip);
+                g.TranslateTransform(0f, midY);
+                g.ScaleTransform(1f, scaleY);
+                g.TranslateTransform(0f, -midY);
+                DrawCoverHalfContent(g, covR, newBmp, newBlank);
+                using (GraphicsPath cp = Gfx.RoundRect(covR, 8f))
+                using (SolidBrush sh = new SolidBrush(Color.FromArgb(Gfx.Clamp((int)((1f - scaleY) * 85f), 0, 255), 0, 0, 0)))
+                    g.FillPath(sh, cp);
+                g.Restore(fl);
+            }
+
+            using (GraphicsPath rimP = Gfx.RoundRect(covR, 8f))
+            using (Pen rim = new Pen(Color.FromArgb(56, 255, 255, 255), 0.95f))
+                g.DrawPath(rim, rimP);
+            DrawSplitFlapHingeOverlay(g, covR, true);
+        }
+
+        private void DrawSplitFlapLayout(Graphics g, RectangleF card, Color accent, double now)
+        {
+            DrawGlassCard(g, card, card, 18f);
+
+            float extra = CurrentExtraH;
+            RectangleF top = new RectangleF(card.X, card.Y, card.Width, card.Height - extra);
+            float padX = 14f;
+
+            // Left 54x54 Split-Flap Album Cover Tile
+            RectangleF covR = new RectangleF(top.X + padX, top.Y + 14f, 54f, 54f);
+            DrawSplitFlapCoverTile(g, covR, now);
+
+            // Right Split-Flap Volume Digit Bay (or Done button in Move mode)
+            int dCount = (_flapVolCount == 3) ? 3 : 2;
+            float digitW = (dCount == 3) ? 26f : 34f;
+            float digitGap = (dCount == 3) ? 3f : 4f;
+            float digitBayW = _moveMode ? 62f : (dCount * digitW + (dCount - 1) * digitGap);
+            float digitBayLeft = top.Right - padX - digitBayW;
+
+            if (_moveMode)
+            {
+                DrawDoneButton(g, GetDoneButtonRect());
+            }
+            else
+            {
+                float rimBoost = Math.Max(_volBarHov, Gfx.Clamp01(Math.Abs(_volPop) * 5.5f));
+                Color digitInk = _muted
+                    ? Color.FromArgb(245, 232, 98, 98)
+                    : Gfx.Lerp(Color.FromArgb(248, 245, 247, 252), Color.White, rimBoost);
+                float digitScale = (dCount == 3 ? 0.82f : 1f) * (1f + Math.Max(0f, _volPop) * 0.45f);
+                for (int i = 0; i < dCount; i++)
+                {
+                    float dx = digitBayLeft + i * (digitW + digitGap);
+                    RectangleF dTile = new RectangleF(dx, top.Y + 14f, digitW, 54f);
+                    float fT = (_flapVolDelay[i] > 0f) ? 0f : _flapVolT[i];
+                    DrawSplitFlapTextTile(g, dTile, _flapVolOld[i], _flapVolCur[i], fT,
+                        _fontFlapDigit, digitInk, StringAlignment.Center, 1f, false, 0.0, 6f, accent, rimBoost, digitScale, true);
+                }
+            }
+
+            // Center Mechanical Track Title Flap Strip + Artist Subtitle Strip
+            float centerX = covR.Right + 10f;
+            float centerW = Math.Max(60f, digitBayLeft - 10f - centerX);
+
+            string curTitle;
+            string curArtist;
+            if (_moveMode)
+            {
+                curTitle = Lang.T("osd.dragplace");
+                curArtist = "Spotify";
+            }
+            else if (ShouldShowTrackRow)
+            {
+                curTitle = _isPreviewTrack ? "Midnight City" : (_track.Title ?? "Spotify");
+                curArtist = _isPreviewTrack ? "M83" : (_track.Artist ?? "");
+                if (!_isPreviewTrack && !_track.IsPlaying)
+                    curArtist = string.IsNullOrEmpty(curArtist) ? Lang.T("osd.paused") : (curArtist + " · " + Lang.T("osd.paused"));
+                else if (string.IsNullOrEmpty(curArtist)) curArtist = "Spotify";
+            }
+            else
+            {
+                curTitle = _hovered ? Lang.T("osd.dragmove") : "Spotify";
+                curArtist = _muted ? Lang.T("osd.muted") : "Split-Flap";
+            }
+
+            // Rapid 3-stage mechanical track title cascade when skipping songs!
+            string dispOldTitle = curTitle;
+            string dispCurTitle = curTitle;
+            float titleFlipT = 1f;
+            if (_flapTrackT < 0.995f && !_moveMode)
+            {
+                if (_flapTrackT < 0.30f)
+                {
+                    dispOldTitle = _flapTrackOldTitle ?? curTitle;
+                    dispCurTitle = _flapTrackDrum1 ?? curTitle;
+                    titleFlipT = Gfx.Clamp01(_flapTrackT / 0.30f);
+                }
+                else if (_flapTrackT < 0.60f)
+                {
+                    dispOldTitle = _flapTrackDrum1 ?? curTitle;
+                    dispCurTitle = _flapTrackDrum2 ?? curTitle;
+                    titleFlipT = Gfx.Clamp01((_flapTrackT - 0.30f) / 0.30f);
+                }
+                else
+                {
+                    dispOldTitle = _flapTrackDrum2 ?? curTitle;
+                    dispCurTitle = curTitle;
+                    float rawP = Gfx.Clamp01((_flapTrackT - 0.60f) / 0.40f);
+                    titleFlipT = Gfx.EaseOutCubic(rawP);
+                }
+            }
+
+            double ageSec = Math.Max(0.0, (now - _marqueeStartMs) / 1000.0);
+            RectangleF titleTile = new RectangleF(centerX, top.Y + 14f, centerW, 30f);
+            DrawSplitFlapTextTile(g, titleTile, dispOldTitle, dispCurTitle, titleFlipT,
+                _fontFlapTitle, Color.FromArgb(248, 246, 248, 252), StringAlignment.Near, 7f,
+                titleFlipT >= 0.995f, ageSec, 5.5f, accent, 0f, 1f, false);
+
+            // Bottom artist mechanical strip + breathing status LED dot
+            float ledY = top.Y + 55.5f;
+            bool playing = (_isPreviewTrack || _track.IsPlaying) && !_muted && _displayVolume > 0.01f;
+            float ledPulse = playing ? (0.58f + 0.42f * (float)Math.Sin(_eqPhase * 0.55)) : (_muted ? 0.85f : 0.28f);
+            Color ledCol = _muted ? Color.FromArgb(255, 232, 92, 92) : accent;
+            using (SolidBrush ledGlow = new SolidBrush(Gfx.WithA(ledCol, (int)(55f * ledPulse))))
+            using (SolidBrush ledCore = new SolidBrush(Gfx.WithA(ledCol, (int)(90f + 165f * ledPulse))))
+            {
+                g.FillEllipse(ledGlow, centerX - 1.5f, ledY - 1.5f, 8.5f, 8.5f);
+                g.FillEllipse(ledCore, centerX + 0.3f, ledY + 0.3f, 5.0f, 5.0f);
+            }
+
+            string dispOldArtist = _flapTrackOldArtist ?? curArtist;
+            float artistFlipT = (_flapTrackT < 0.995f && !_moveMode)
+                ? Gfx.Clamp01((_flapTrackT - 0.32f) / 0.56f)
+                : 1f;
+            RectangleF artistTile = new RectangleF(centerX + 10f, top.Y + 48f, Math.Max(40f, centerW - 10f), 20f);
+            DrawSplitFlapTextTile(g, artistTile, dispOldArtist, curArtist, artistFlipT,
+                _fontArtist, Color.FromArgb(215, 178, 186, 200), StringAlignment.Near, 6f,
+                artistFlipT >= 0.995f, ageSec, 4.5f, accent, 0f, 1f, false);
+
+            // Slim interactive bottom volume bar (syncs live with the flipping digit tiles!)
+            if (!_moveMode)
+            {
+                DrawHorizontalBar(g, new RectangleF(top.X + padX, top.Bottom - 16f, top.Width - padX * 2f, 4.5f), accent);
+            }
+
+            if (extra > 1f) DrawFooterRows(g, card, top.Bottom, padX, accent);
+        }
+
+        #endregion
+
+        #region Layout 9: Hi-Fi Receiver (Recessed VFD + Dual L/R 18-Seg Peak-Hold LEDs + Machined Rotary Knob)
+
+        private void DrawHiFiLedRow(Graphics g, float x, float y, float w, float h, string chLabel, float level, float peak, float wavePos, Color accent)
+        {
+            using (StringFormat lsf = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                lsf.Alignment = StringAlignment.Near;
+                lsf.LineAlignment = StringAlignment.Center;
+                Gfx.DrawCrispText(g, chLabel, _fontTiny, Color.FromArgb(172, 178, 190, 206),
+                    new RectangleF(x, y - 0.2f, 11f, h + 0.8f), _scale, lsf);
+            }
+
+            const int Segs = 18;
+            float sx0 = x + 12f;
+            float barW = Math.Max(40f, w - 12f);
+            float gap = 2.0f;
+            float segW = (barW - gap * (Segs - 1)) / Segs;
+
+            int litCount = (level > 0.015f) ? Gfx.Clamp((int)Math.Ceiling(level * Segs), 0, Segs) : 0;
+            int peakIdx = (peak > 0.03f) ? Gfx.Clamp((int)Math.Ceiling(peak * Segs) - 1, 0, Segs - 1) : -1;
+
+            Color amber = Color.FromArgb(255, 245, 166, 35);
+            Color clipRed = Color.FromArgb(255, 239, 68, 68);
+            Color offCol = Color.FromArgb(175, 27, 31, 40);
+
+            for (int i = 0; i < Segs; i++)
+            {
+                float bx = sx0 + i * (segW + gap);
+                RectangleF segR = new RectangleF(bx, y, segW, h);
+                bool isLit = (i < litCount);
+                bool isPeak = (i == peakIdx && peakIdx >= litCount);
+
+                // Directional track-skip relay shimmer wave across LED segments
+                float waveHit = 0f;
+                if (wavePos >= -0.25f && wavePos <= 1.25f)
+                {
+                    float segFrac = i / (float)(Segs - 1);
+                    float d = Math.Abs(segFrac - wavePos);
+                    if (d < 0.16f) waveHit = 1f - d / 0.16f;
+                }
+
+                Color baseCol = (i >= 15) ? clipRed : ((i >= 12) ? amber : accent);
+                Color fillCol = isLit ? baseCol : (isPeak ? Gfx.Lighten(baseCol, 0.16f) : offCol);
+                if (waveHit > 0.05f)
+                {
+                    fillCol = Gfx.Lerp(fillCol, Gfx.Lighten(baseCol, 0.28f), waveHit * 0.85f);
+                }
+
+                using (GraphicsPath sp = Gfx.RoundRect(segR, 1.5f))
+                using (SolidBrush sb = new SolidBrush(fillCol))
+                {
+                    g.FillPath(sb, sp);
+                }
+
+                if (isLit || isPeak || waveHit > 0.25f)
+                {
+                    using (SolidBrush topHi = new SolidBrush(Color.FromArgb(isPeak ? 120 : (waveHit > 0.25f ? 110 : 62), 255, 255, 255)))
+                    {
+                        g.FillRectangle(topHi, segR.X + 0.6f, segR.Y + 0.5f, Math.Max(1f, segR.Width - 1.2f), 1.3f);
+                    }
+                }
+            }
+        }
+
+        private void DrawHiFiReceiverLayout(Graphics g, RectangleF card, Color accent, double now)
+        {
+            DrawGlassCard(g, card, card, 16f);
+
+            float extra = CurrentExtraH;
+            RectangleF top = new RectangleF(card.X, card.Y, card.Width, card.Height - extra);
+
+            // Subtle machined studio faceplate micro-bezel & corner rack dots
+            if (!IsTransparentBg)
+            {
+                using (GraphicsPath inner = Gfx.RoundRect(Gfx.Inset(top, 2.5f), 14f))
+                using (Pen inRim = new Pen(Color.FromArgb(16, 255, 255, 255), 0.8f))
+                {
+                    g.DrawPath(inRim, inner);
+                }
+            }
+
+            // Left Recessed VFD Glass Window
+            float vfdW = top.Width - 102f;
+            RectangleF vfdR = new RectangleF(top.X + 12f, top.Y + 11f, vfdW, top.Height - 22f);
+            using (GraphicsPath vp = Gfx.RoundRect(vfdR, 9f))
+            {
+                using (SolidBrush vBg = new SolidBrush(Color.FromArgb(IsTransparentBg ? 178 : 222, 9, 11, 16)))
+                {
+                    g.FillPath(vBg, vp);
+                }
+                // Subtle top recessed glass shadow inside VFD
+                GraphicsState vClip = g.Save();
+                g.SetClip(vp);
+                using (LinearGradientBrush topSh = new LinearGradientBrush(
+                    new RectangleF(vfdR.X, vfdR.Y, vfdR.Width, 10f),
+                    Color.FromArgb(90, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), 90f))
+                {
+                    g.FillRectangle(topSh, vfdR.X, vfdR.Y, vfdR.Width, 10f);
+                }
+                g.Restore(vClip);
+
+                using (Pen vRim = new Pen(Color.FromArgb(IsTransparentBg ? 54 : 30, 255, 255, 255), 0.95f))
+                {
+                    g.DrawPath(vRim, vp);
+                }
+            }
+
+            // Top VFD Row: HI-FI/MUTE phosphor badge + power LED + Track/Artist (with scan-wipe) + numeric %
+            float badgeX = vfdR.X + 9f;
+            float badgeY = vfdR.Y + 8.5f;
+            Color badgeCol = _muted ? Color.FromArgb(255, 239, 68, 68) : accent;
+            float pwrGlow = (_hifiBootT < 1f) ? Gfx.EaseOutCubic(_hifiBootT) : 1f;
+            // Subtle hardware relay blink on track switch
+            if (_hifiWipeT < 0.35f) pwrGlow *= (0.25f + 0.75f * Math.Abs((_hifiWipeT / 0.35f) * 2f - 1f));
+            using (SolidBrush pwr = new SolidBrush(Gfx.WithA(badgeCol, (int)(255 * pwrGlow))))
+            {
+                g.FillEllipse(pwr, badgeX, badgeY + 4f, 4.5f, 4.5f);
+            }
+            RectangleF badgeR = new RectangleF(badgeX + 7.5f, badgeY, 32f, 13f);
+            using (GraphicsPath bp = Gfx.RoundRect(badgeR, 3.5f))
+            using (SolidBrush bFill = new SolidBrush(Gfx.WithA(badgeCol, 34)))
+            using (Pen bRim = new Pen(Gfx.WithA(badgeCol, 155), 0.85f))
+            {
+                g.FillPath(bFill, bp);
+                g.DrawPath(bRim, bp);
+            }
+            using (StringFormat csf = CenterFormat())
+            {
+                Gfx.DrawCrispText(g, _muted ? "MUTE" : "HI-FI", _fontTiny, Gfx.Lighten(badgeCol, 0.16f), badgeR, _scale, csf);
+            }
+
+            // Right numeric VFD volume readout
+            string volTxt = _muted ? Lang.T("osd.muted") : ((int)Math.Round(_displayVolume * 100f)).ToString() + "%";
+            float volW = Gfx.MeasureCrispWidth(g, volTxt, _fontValue, _scale);
+            float volLeft = vfdR.Right - 9f - volW - 6f;
+            using (StringFormat vsf = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                vsf.Alignment = StringAlignment.Far;
+                vsf.LineAlignment = StringAlignment.Center;
+                Color vc = _muted
+                    ? Color.FromArgb(255, 239, 96, 96)
+                    : Gfx.Lerp(Color.FromArgb(242, 246, 252), Color.White, Math.Max(_dialHov, Gfx.Clamp01(Math.Abs(_volPop) * 6f)));
+                float vtScale = 1f + _volPop * 0.9f + _dialSp * 0.055f;
+                Gfx.DrawScaledText(g, volTxt, _fontValue, vc,
+                    new RectangleF(volLeft - 4f, vfdR.Y + 6f, vfdR.Right - 9f - volLeft + 4f, 19f), _scale, vsf, vtScale);
+            }
+
+            // Track title + artist inside VFD (with crisp phosphor scan-wipe on skip!)
+            float textX = badgeR.Right + 8f;
+            float titleW = Math.Max(40f, volLeft - textX - 4f);
+            float artistW = Math.Max(40f, vfdR.Right - 9f - textX);
+            if (ShouldShowTrackRow)
+            {
+                string curTitle = _isPreviewTrack ? "Midnight City" : (_track.Title ?? "Spotify");
+                string curArtist = _isPreviewTrack ? "M83" : (_track.Artist ?? "");
+                if (!_isPreviewTrack && !_track.IsPlaying)
+                    curArtist = string.IsNullOrEmpty(curArtist) ? Lang.T("osd.paused") : (curArtist + " · " + Lang.T("osd.paused"));
+                else if (string.IsNullOrEmpty(curArtist)) curArtist = "Spotify";
+
+                RectangleF titleRect = new RectangleF(textX, vfdR.Y + 6.5f, titleW, 18f);
+                RectangleF artistRect = new RectangleF(textX, vfdR.Y + 23.5f, artistW, 15f);
+                double age = Math.Max(0.0, (now - _marqueeStartMs) / 1000.0);
+
+                if (_hifiWipeT < 0.99f && !string.IsNullOrEmpty(_hifiOutTitle))
+                {
+                    float e = Gfx.EaseOutCubic(_hifiWipeT);
+                    float fullW = Math.Max(titleW, artistW);
+                    float wipeX = (_hifiWipeDir >= 0) ? (textX + fullW * e) : (textX + fullW * (1f - e));
+
+                    // Revealed side = NEW track
+                    GraphicsState newSt = g.Save();
+                    if (_hifiWipeDir >= 0) g.SetClip(new RectangleF(textX, vfdR.Y + 4f, Math.Max(0f, wipeX - textX), 36f));
+                    else g.SetClip(new RectangleF(wipeX, vfdR.Y + 4f, Math.Max(0f, textX + fullW - wipeX), 36f));
+                    DrawClippedMarquee(g, curTitle, _fontFlapTitle, Color.FromArgb(246, 246, 250, 255), titleRect, 0f, age);
+                    DrawClippedMarquee(g, curArtist, _fontArtist, Color.FromArgb(182, 166, 176, 194), artistRect, 0f, age);
+                    g.Restore(newSt);
+
+                    // Remaining side = OLD track
+                    GraphicsState oldSt = g.Save();
+                    if (_hifiWipeDir >= 0) g.SetClip(new RectangleF(wipeX, vfdR.Y + 4f, Math.Max(0f, textX + fullW - wipeX), 36f));
+                    else g.SetClip(new RectangleF(textX, vfdR.Y + 4f, Math.Max(0f, wipeX - textX), 36f));
+                    DrawClippedMarquee(g, _hifiOutTitle, _fontFlapTitle, Color.FromArgb(190, 210, 218, 232), titleRect, 0f, 0.0);
+                    DrawClippedMarquee(g, _hifiOutArtist ?? "", _fontArtist, Color.FromArgb(145, 150, 160, 178), artistRect, 0f, 0.0);
+                    g.Restore(oldSt);
+
+                    // Glowing VFD horizontal phosphor scan beam
+                    using (Pen beam = new Pen(Gfx.WithA(accent, 215), 2.0f))
+                    {
+                        g.DrawLine(beam, wipeX, vfdR.Y + 7f, wipeX, vfdR.Y + 37f);
+                    }
+                }
+                else
+                {
+                    DrawClippedMarquee(g, curTitle, _fontFlapTitle, Color.FromArgb(246, 246, 250, 255), titleRect, 0f, age);
+                    DrawClippedMarquee(g, curArtist, _fontArtist, Color.FromArgb(182, 166, 176, 194), artistRect, 0f, age);
+                }
+            }
+            else
+            {
+                string label = _moveMode ? Lang.T("osd.dragplace") : (_hovered ? Lang.T("osd.dragmove") : "SPOTIFY STEREO");
+                DrawSingleTrimmed(g, label, (_moveMode || _hovered) ? _fontHint : _fontFlapTitle,
+                    Color.FromArgb(232, 236, 244), textX, vfdR.Y + 8f, titleW);
+            }
+
+            // Bottom Dual L/R 18-Segment Animated Stereo LED Meter inside VFD
+            float bootBoost = (_hifiBootT < 1f) ? (float)Math.Sin(_hifiBootT * Math.PI) * 0.96f : 0f;
+            float dispL = _muted ? 0f : Math.Max(_hifiLedL, bootBoost);
+            float dispR = _muted ? 0f : Math.Max(_hifiLedR, bootBoost * 0.94f);
+            float peakL = _muted ? 0f : _hifiPeakL;
+            float peakR = _muted ? 0f : _hifiPeakR;
+            float waveL = -1f;
+            float waveR = -1f;
+            if (_hifiWipeT < 0.99f && !_muted)
+            {
+                float eW = Gfx.EaseOutCubic(_hifiWipeT);
+                waveL = (_hifiWipeDir >= 0) ? (-0.12f + eW * 1.24f) : (1.12f - eW * 1.24f);
+                waveR = (_hifiWipeDir >= 0) ? (-0.20f + eW * 1.28f) : (1.20f - eW * 1.28f);
+            }
+
+            float meterX = vfdR.X + 9f;
+            float meterW = vfdR.Width - 18f;
+            float meterY = vfdR.Bottom - 36f;
+            DrawHiFiLedRow(g, meterX, meterY, meterW, 6.5f, "L", dispL, peakL, waveL, accent);
+            DrawHiFiLedRow(g, meterX, meterY + 10.5f, meterW, 6.5f, "R", dispR, peakR, waveR, accent);
+
+            // Calibrated dB scale markings underneath R bar
+            float dbY = meterY + 19.5f;
+            float barX0 = meterX + 12f;
+            float barSpan = Math.Max(40f, meterW - 12f);
+            string[] dbLabels = new string[] { "-24", "-12", "-6", "0", "+3" };
+            float[] dbFracs = new float[] { 0.02f, 0.30f, 0.56f, 0.74f, 0.96f };
+            using (StringFormat dsf = CenterFormat())
+            {
+                for (int i = 0; i < dbLabels.Length; i++)
+                {
+                    float lx = barX0 + barSpan * dbFracs[i];
+                    Color dCol = (i == dbLabels.Length - 1)
+                        ? Color.FromArgb(190, 239, 108, 108)
+                        : Color.FromArgb(128, 168, 178, 194);
+                    Gfx.DrawCrispText(g, dbLabels[i], _fontTiny, dCol,
+                        new RectangleF(lx - 12f, dbY, 24f, 11f), _scale, dsf);
+                }
+            }
+
+            // Hairline vertical machined divider between VFD & Rotary Attenuator bay
+            float divX = vfdR.Right + 9f;
+            using (Pen divP = new Pen(Color.FromArgb(IsTransparentBg ? 46 : 24, 255, 255, 255), 1f))
+            {
+                g.DrawLine(divP, divX, top.Y + 14f, divX, top.Bottom - 14f);
+            }
+
+            // Right Bay: Machined Anodized Rotary Volume Attenuator Knob (directly draggable!) or Done button
+            if (_moveMode)
+            {
+                DrawDoneButton(g, GetDoneButtonRect());
+            }
+            else
+            {
+                float bayLeft = divX + 2f;
+                float bayRight = top.Right - 8f;
+                float kcx = (bayLeft + bayRight) * 0.5f;
+                float kcy = top.Y + top.Height * 0.5f - 4f;
+                float kRad = 22f + _dialSp * 1.1f;
+                float tickInner = kRad + 3.8f;
+                float tickOuter = kRad + 7.8f;
+
+                _dialCenter = new PointF(kcx, kcy);
+                _dialRadius = tickOuter;
+
+                float vol = Gfx.Clamp01(_displayVolume);
+                const int Ticks = 15;
+                for (int i = 0; i < Ticks; i++)
+                {
+                    float frac = i / (float)(Ticks - 1);
+                    double deg = 135.0 + frac * 270.0;
+                    double rad = deg * Math.PI / 180.0;
+                    bool bootTick = (_hifiBootT < 1f) && (frac <= _hifiBootT * 1.15f);
+                    bool lit = (!_muted && vol > 0.005f && frac <= vol + 0.025f && (_hifiBootT >= 1f || bootTick))
+                            || (_hifiBootT < 0.72f && bootTick && frac > _hifiBootT * 1.15f - 0.25f);
+                    float r1 = tickInner;
+                    float r2 = tickOuter + (lit ? (_dialHov * 1.2f + Math.Max(0f, _volPop) * 3.5f) : 0f);
+                    float x1 = kcx + (float)Math.Cos(rad) * r1;
+                    float y1 = kcy + (float)Math.Sin(rad) * r1;
+                    float x2 = kcx + (float)Math.Cos(rad) * r2;
+                    float y2 = kcy + (float)Math.Sin(rad) * r2;
+                    if (IsTransparentBg && !lit)
+                    {
+                        using (Pen tsh = new Pen(Color.FromArgb(120, 0, 0, 0), 2.3f))
+                        {
+                            tsh.StartCap = LineCap.Round; tsh.EndCap = LineCap.Round;
+                            g.DrawLine(tsh, x1 + 0.5f, y1 + 0.8f, x2 + 0.5f, y2 + 0.8f);
+                        }
+                    }
+                    Color tc = lit ? accent : Color.FromArgb(IsTransparentBg ? 148 : 58, 224, 230, 240);
+                    using (Pen tp = new Pen(tc, lit ? 1.75f : 1.15f))
+                    {
+                        tp.StartCap = LineCap.Round;
+                        tp.EndCap = LineCap.Round;
+                        g.DrawLine(tp, x1, y1, x2, y2);
+                    }
+                }
+
+                // Soft machined drop shadow beneath knob
+                using (SolidBrush kSh = new SolidBrush(Color.FromArgb(120, 0, 0, 0)))
+                {
+                    g.FillEllipse(kSh, kcx - kRad, kcy - kRad + 2.5f, kRad * 2f, kRad * 2f);
+                }
+
+                // Outer chamfered anodized metallic ring
+                RectangleF knobR = new RectangleF(kcx - kRad, kcy - kRad, kRad * 2f, kRad * 2f);
+                using (LinearGradientBrush outerBr = new LinearGradientBrush(Gfx.Inset(knobR, -1f),
+                    Color.FromArgb(255, 78, 84, 98), Color.FromArgb(255, 22, 25, 32), 135f))
+                {
+                    g.FillEllipse(outerBr, knobR);
+                }
+                using (Pen outerRim = new Pen(Color.FromArgb((int)(78 + 70 * _dialHov), 255, 255, 255), 0.95f))
+                {
+                    g.DrawEllipse(outerRim, knobR);
+                }
+
+                // Inner brushed dark face + rotating conical metallic sheen
+                RectangleF faceR = Gfx.Inset(knobR, 3.0f);
+                using (LinearGradientBrush faceBr = new LinearGradientBrush(Gfx.Inset(faceR, -1f),
+                    Color.FromArgb(255, 32, 36, 44), Color.FromArgb(255, 16, 18, 24), 90f))
+                {
+                    g.FillEllipse(faceBr, faceR);
+                }
+
+                double knobDeg = 135.0 + vol * 270.0;
+                GraphicsState sheenSt = g.Save();
+                g.TranslateTransform(kcx, kcy);
+                g.RotateTransform((float)knobDeg);
+                float fr = faceR.Width * 0.5f;
+                using (SolidBrush sheen = new SolidBrush(Color.FromArgb(22, 255, 255, 255)))
+                {
+                    g.FillPie(sheen, -fr, -fr, fr * 2f, fr * 2f, -26f, 42f);
+                    g.FillPie(sheen, -fr, -fr, fr * 2f, fr * 2f, 154f, 42f);
+                }
+
+                // Crisp glowing radial indicator notch along the current volume angle
+                Color notchCol = _muted ? Color.FromArgb(255, 232, 92, 92) : accent;
+                using (Pen notchGlow = new Pen(Gfx.WithA(notchCol, 130), 3.6f))
+                using (Pen notchCore = new Pen(Gfx.Lerp(notchCol, Color.White, 0.52f), 1.9f))
+                {
+                    notchGlow.StartCap = LineCap.Round; notchGlow.EndCap = LineCap.Round;
+                    notchCore.StartCap = LineCap.Round; notchCore.EndCap = LineCap.Round;
+                    g.DrawLine(notchGlow, 7.5f, 0f, fr - 2.2f, 0f);
+                    g.DrawLine(notchCore, 7.5f, 0f, fr - 2.2f, 0f);
+                }
+                g.Restore(sheenSt);
+
+                using (Pen innerRim = new Pen(Color.FromArgb(32, 255, 255, 255), 0.75f))
+                {
+                    g.DrawEllipse(innerRim, faceR);
+                }
+
+                // Tiny "VOL" label centered below knob gap
+                using (StringFormat csf = CenterFormat())
+                {
+                    Gfx.DrawCrispText(g, "VOL", _fontTiny,
+                        IsTransparentBg ? Color.FromArgb(220, 234, 240, 248) : Color.FromArgb(148, 168, 176, 192),
+                        new RectangleF(kcx - 18f, kcy + kRad + 4.5f, 36f, 11f), _scale, csf);
+                }
+            }
+
+            if (extra > 1f) DrawFooterRows(g, card, top.Bottom, 12f, accent);
         }
 
         #endregion
@@ -3067,13 +4906,45 @@ namespace SpotifyVolumeKnob
                     BeginInvoke(new Action(delegate
                     {
                         _extrasPollBusy = false;
-                        if (st.HasSession) _extras = st;
+                        if (st.HasSession)
+                        {
+                            // Preserve Smart Shuffle across SMTC polls (SMTC only reports a boolean ShuffleActive)
+                            if (st.ShuffleActive && _extras.ShuffleMode == ShuffleModeState.Smart)
+                            {
+                                st.ShuffleMode = ShuffleModeState.Smart;
+                            }
+                            else
+                            {
+                                st.ShuffleMode = st.ShuffleActive ? ShuffleModeState.On : ShuffleModeState.Off;
+                            }
+                            _extras = st;
+                        }
                         WakeLoop();
                     }));
                 }
                 else _extrasPollBusy = false;
             }
             catch { _extrasPollBusy = false; }
+        }
+
+        private void ApplyShuffleCycleResult(PlaybackExtrasState st, int reqGen)
+        {
+            try
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        if (reqGen != _shuffleReqGen) return; // Superseded by a newer rapid click
+                        if (st.HasSession)
+                        {
+                            _extras = st;
+                        }
+                        WakeLoop();
+                    }));
+                }
+            }
+            catch { }
         }
 
         private void RequestExtrasPoll(bool force)
@@ -3248,7 +5119,8 @@ namespace SpotifyVolumeKnob
             float kick = _ctrlKick[which];
             float ripple = _ctrlRipple[which];
 
-            bool shuffleOn = (which == 3 && _extras.ShuffleActive);
+            bool smartShuffle = (which == 3 && _extras.ShuffleMode == ShuffleModeState.Smart);
+            bool shuffleOn = (which == 3 && (_extras.ShuffleActive || _extras.ShuffleMode != ShuffleModeState.Off));
             bool repeatOn = (which == 4 && _extras.RepeatMode != RepeatModeState.None);
             bool liked = (which == 5 && _likedTracks.Contains(CurrentTrackLikeKey()));
             Color heartRose = Color.FromArgb(255, 244, 68, 104);
@@ -3261,6 +5133,13 @@ namespace SpotifyVolumeKnob
                 using (SolidBrush halo = new SolidBrush(Gfx.WithA(accent, Gfx.Clamp((int)(52f * hovT * alpha), 0, 255))))
                 {
                     g.FillEllipse(halo, Gfx.Inset(dr, -3.2f * hovT));
+                }
+            }
+            else if (smartShuffle && hovT > 0.02f)
+            {
+                using (SolidBrush halo = new SolidBrush(Gfx.WithA(accent, Gfx.Clamp((int)(52f * hovT * alpha), 0, 255))))
+                {
+                    g.FillEllipse(halo, Gfx.Inset(dr, -2.8f * hovT));
                 }
             }
             else if (liked && hovT > 0.02f)
@@ -3384,19 +5263,62 @@ namespace SpotifyVolumeKnob
                         FillTriangle(g, ib, -3.2f, -5.2f, 8.2f, 10.4f, false);
                     }
                 }
-                else if (which == 3) // Shuffle
+                else if (which == 3) // Shuffle (Off / Standard / Smart Shuffle ✨)
                 {
                     float yOff = shuffleOn ? -0.9f : 0f;
-                    using (Pen spen = new Pen(fg, 1.35f))
+                    if (smartShuffle)
                     {
-                        spen.StartCap = LineCap.Round; spen.EndCap = LineCap.Round; spen.LineJoin = LineJoin.Round;
-                        g.DrawBezier(spen, -4.8f, -2.9f + yOff, -0.8f, -2.9f + yOff, 0.8f, 2.9f + yOff, 4.4f, 2.9f + yOff);
-                        g.DrawBezier(spen, -4.8f, 2.9f + yOff, -0.8f, 2.9f + yOff, 0.8f, -2.9f + yOff, 4.4f, -2.9f + yOff);
-                        // Arrowheads
-                        g.DrawLine(spen, 2.9f, -4.4f + yOff, 4.7f, -2.9f + yOff);
-                        g.DrawLine(spen, 2.9f, -1.4f + yOff, 4.7f, -2.9f + yOff);
-                        g.DrawLine(spen, 2.9f, 1.4f + yOff, 4.7f, 2.9f + yOff);
-                        g.DrawLine(spen, 2.9f, 4.4f + yOff, 4.7f, 2.9f + yOff);
+                        // Shifted slightly right/down to leave clean breathing room for the top-left 4-point Smart Shuffle sparkle
+                        GraphicsState shSt = g.Save();
+                        g.TranslateTransform(1.0f, -0.2f);
+                        g.ScaleTransform(0.88f, 0.88f);
+                        using (Pen spen = new Pen(fg, 1.40f))
+                        {
+                            spen.StartCap = LineCap.Round; spen.EndCap = LineCap.Round; spen.LineJoin = LineJoin.Round;
+                            g.DrawBezier(spen, -4.4f, -2.7f, -0.8f, -2.7f, 0.8f, 2.7f, 4.4f, 2.7f);
+                            g.DrawBezier(spen, -4.4f, 2.7f, -0.8f, 2.7f, 0.8f, -2.7f, 4.4f, -2.7f);
+                            g.DrawLine(spen, 2.9f, -4.2f, 4.7f, -2.7f);
+                            g.DrawLine(spen, 2.9f, -1.2f, 4.7f, -2.7f);
+                            g.DrawLine(spen, 2.9f, 1.2f, 4.7f, 2.7f);
+                            g.DrawLine(spen, 2.9f, 4.2f, 4.7f, 2.7f);
+                        }
+                        g.Restore(shSt);
+
+                        // Crisp Spotify-style 4-point sparkle star at top-left with spring pop/twinkle
+                        GraphicsState spkSt = g.Save();
+                        g.TranslateTransform(-4.3f, -3.7f);
+                        float spkScale = 1f + _smartSparklePop * 0.9f;
+                        g.ScaleTransform(spkScale, spkScale);
+                        g.RotateTransform(_smartSparklePop * 42f);
+                        float R = 2.95f;
+                        float rIn = 0.82f;
+                        PointF[] star = new PointF[]
+                        {
+                            new PointF(0f, -R), new PointF(rIn, -rIn),
+                            new PointF(R, 0f), new PointF(rIn, rIn),
+                            new PointF(0f, R), new PointF(-rIn, rIn),
+                            new PointF(-R, 0f), new PointF(-rIn, -rIn)
+                        };
+                        Color spkCol = Gfx.A(Gfx.Lerp(fg, Color.White, 0.35f), alpha);
+                        using (SolidBrush spkBr = new SolidBrush(spkCol))
+                        {
+                            g.FillPolygon(spkBr, star);
+                        }
+                        g.Restore(spkSt);
+                    }
+                    else
+                    {
+                        using (Pen spen = new Pen(fg, 1.35f))
+                        {
+                            spen.StartCap = LineCap.Round; spen.EndCap = LineCap.Round; spen.LineJoin = LineJoin.Round;
+                            g.DrawBezier(spen, -4.8f, -2.9f + yOff, -0.8f, -2.9f + yOff, 0.8f, 2.9f + yOff, 4.4f, 2.9f + yOff);
+                            g.DrawBezier(spen, -4.8f, 2.9f + yOff, -0.8f, 2.9f + yOff, 0.8f, -2.9f + yOff, 4.4f, -2.9f + yOff);
+                            // Arrowheads
+                            g.DrawLine(spen, 2.9f, -4.4f + yOff, 4.7f, -2.9f + yOff);
+                            g.DrawLine(spen, 2.9f, -1.4f + yOff, 4.7f, -2.9f + yOff);
+                            g.DrawLine(spen, 2.9f, 1.4f + yOff, 4.7f, 2.9f + yOff);
+                            g.DrawLine(spen, 2.9f, 4.4f + yOff, 4.7f, 2.9f + yOff);
+                        }
                     }
                     if (shuffleOn)
                     {
@@ -3861,6 +5783,7 @@ namespace SpotifyVolumeKnob
                 if (_vinylDiscCache != null) _vinylDiscCache.Dispose();
                 if (_coverLabelCache != null) _coverLabelCache.Dispose();
                 if (_vinylOutLabel != null) _vinylOutLabel.Dispose();
+                if (_flapOutCover != null) _flapOutCover.Dispose();
                 DisposeFonts();
             }
             base.Dispose(disposing);

@@ -26,7 +26,10 @@ namespace SpotifyVolumeKnob
         VolumeKnob,
         Vinyl,
         Equalizer,
-        Waveform
+        Waveform,
+        Cassette,
+        SplitFlap,
+        HiFiReceiver
     }
 
     public enum OverlayRevealMode
@@ -80,6 +83,7 @@ namespace SpotifyVolumeKnob
         public int AudioSensitivityPercent { get; set; }
         public OverlayBackgroundMode BackgroundMode { get; set; }
         public int OverlayOpacityPercent { get; set; }
+        public string LastNotifiedUpdateTag { get; set; }
         public string Language { get; set; }
         public bool HasCustomPosition { get; set; }
         public int CardX { get; set; }
@@ -113,6 +117,7 @@ namespace SpotifyVolumeKnob
             AudioSensitivityPercent = 150;
             BackgroundMode = OverlayBackgroundMode.Glass;
             OverlayOpacityPercent = 75;
+            LastNotifiedUpdateTag = "";
             Language = Lang.DetectDefault();
             HasCustomPosition = false;
             CardX = 0;
@@ -402,6 +407,9 @@ namespace SpotifyVolumeKnob
                         case "overlayopacity":
                             if (int.TryParse(val, out iv) && iv >= 0 && iv <= 100) s.OverlayOpacityPercent = iv;
                             break;
+                        case "lastnotifiedupdatetag":
+                            s.LastNotifiedUpdateTag = val ?? "";
+                            break;
                         case "language":
                             s.Language = val == "de" ? "de" : "en";
                             break;
@@ -484,6 +492,7 @@ namespace SpotifyVolumeKnob
             sb.AppendLine("AudioSensitivity=" + AudioSensitivityPercent.ToString());
             sb.AppendLine("OverlayBackgroundMode=" + BackgroundMode.ToString());
             sb.AppendLine("OverlayOpacity=" + OverlayOpacityPercent.ToString());
+            if (!string.IsNullOrEmpty(LastNotifiedUpdateTag)) sb.AppendLine("LastNotifiedUpdateTag=" + LastNotifiedUpdateTag);
             sb.AppendLine("Language=" + Language);
             sb.AppendLine("HasCustomPosition=" + HasCustomPosition.ToString());
             sb.AppendLine("CardX=" + CardX.ToString());

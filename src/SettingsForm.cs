@@ -2610,15 +2610,15 @@ namespace SpotifyVolumeKnob
 
         private void DrawStyleTab(Graphics g, RectangleF body, float a)
         {
-            float gap = 9f;
+            float gap = 8f;
             float y = body.Y;
 
-            // OVERLAY STYLE | PILL COLOR
-            RectangleF c2 = new RectangleF(body.X, y, body.Width, HdrH + 10f + 66f + 12f);
+            // OVERLAY STYLE (3x3 grid of 9 styles) | PILL COLOR (aligned flush on right)
+            RectangleF c2 = new RectangleF(body.X, y, body.Width, HdrH + 9f + 91f + 10f);
             LiquidGlass.DrawBentoCard(g, c2, 10f, a);
 
             float availW = c2.Width - 32f;
-            float leftW = availW * 0.64f;
+            float leftW = availW * 0.68f;
             float rightW = availW - leftW - 16f;
             float gx = c2.X + 16f;
             float cmX = gx + leftW + 16f;
@@ -2626,29 +2626,31 @@ namespace SpotifyVolumeKnob
             DrawHeaderTitle(g, cmX, c2.Y + 11f, Lang.T("sec.colormode"), a);
             DrawHeaderRule(g, c2, a);
 
-            float gy = c2.Y + HdrH + 10f;
+            float gy = c2.Y + HdrH + 9f;
             OverlayIconMode[] modes = new OverlayIconMode[]
             {
                 OverlayIconMode.AlbumCover, OverlayIconMode.SpotifyLogo, OverlayIconMode.VolumeKnob,
-                OverlayIconMode.Vinyl, OverlayIconMode.Equalizer, OverlayIconMode.Waveform
+                OverlayIconMode.Vinyl, OverlayIconMode.Equalizer, OverlayIconMode.Waveform,
+                OverlayIconMode.Cassette, OverlayIconMode.SplitFlap, OverlayIconMode.HiFiReceiver
             };
             string[] modeKeys = new string[]
             {
                 "icon.cover.short", "icon.spotify.short", "icon.knob.short",
-                "icon.vinyl.short", "icon.eq.short", "icon.wave.short"
+                "icon.vinyl.short", "icon.eq.short", "icon.wave.short",
+                "icon.cassette.short", "icon.splitflap.short", "icon.hifi.short"
             };
             float iw = (leftW - 12f) / 3f;
             for (int i = 0; i < modes.Length; i++)
             {
                 int col = i % 3;
                 int row = i / 3;
-                RectangleF mr = new RectangleF(gx + col * (iw + 6f), gy + row * 36f, iw, 30f);
+                RectangleF mr = new RectangleF(gx + col * (iw + 6f), gy + row * 32f, iw, 27f);
                 DrawPill(g, "iconmode:" + modes[i], mr, Lang.T(modeKeys[i]), _settings.IconMode == modes[i], false, a, modes[i]);
             }
 
-            DrawPill(g, "colormode:cover", new RectangleF(cmX, gy, rightW, 30f),
+            DrawPill(g, "colormode:cover", new RectangleF(cmX, gy, rightW, 43f),
                 Lang.T("color.cover.short"), _settings.UseCoverColor, false, a, true);
-            DrawPill(g, "colormode:fixed", new RectangleF(cmX, gy + 36f, rightW, 30f),
+            DrawPill(g, "colormode:fixed", new RectangleF(cmX, gy + 48f, rightW, 43f),
                 Lang.T("color.fixed.short"), !_settings.UseCoverColor, false, a, false);
 
             if (_osd.HasCoverColor)
@@ -2656,36 +2658,36 @@ namespace SpotifyVolumeKnob
                 float cPress = PressT("colormode:cover");
                 using (SolidBrush db = new SolidBrush(Gfx.A(_osd.CurrentCoverColor, a)))
                 {
-                    g.FillEllipse(db, cmX + 11f, gy + 10.5f + cPress * 1.0f, 9f, 9f);
+                    g.FillEllipse(db, cmX + 11f, gy + 17f + cPress * 1.0f, 9f, 9f);
                 }
             }
             y = c2.Bottom + gap;
 
             // FONT — 2x2 radio buttons, each previewing its own embedded typeface
-            RectangleF cFont = new RectangleF(body.X, y, body.Width, HdrH + 9f + 32f + 6f + 32f + 9f);
+            RectangleF cFont = new RectangleF(body.X, y, body.Width, HdrH + 8f + 30f + 6f + 30f + 8f);
             LiquidGlass.DrawBentoCard(g, cFont, 10f, a);
             DrawCardHeader(g, cFont, Lang.T("sec.font"), a);
 
             AppFont[] fontChoices = new AppFont[] { AppFont.SpaceGrotesk, AppFont.Doto, AppFont.Oxanium, AppFont.Unbounded };
             Font[] prevFonts = new Font[] { _fPrevSpace, _fPrevDoto, _fPrevOxanium, _fPrevUnbounded };
             float fw = (availW - 8f) * 0.5f;
-            float fy = cFont.Y + HdrH + 9f;
+            float fy = cFont.Y + HdrH + 8f;
             for (int i = 0; i < fontChoices.Length; i++)
             {
                 int col = i % 2;
                 int row = i / 2;
                 AppFont af = fontChoices[i];
-                RectangleF fr = new RectangleF(gx + col * (fw + 8f), fy + row * 38f, fw, 32f);
+                RectangleF fr = new RectangleF(gx + col * (fw + 8f), fy + row * 36f, fw, 30f);
                 DrawFontRadio(g, "font:" + af, fr, Lang.T("font." + af), prevFonts[i] ?? _fLabel, _settings.UiFont == af, a, af);
             }
             y = cFont.Bottom + gap;
 
             // ACCENT COLOR — swatches + hue bar
-            RectangleF cAcc = new RectangleF(body.X, y, body.Width, HdrH + 12f + 20f + 16f + 8f + 14f);
+            RectangleF cAcc = new RectangleF(body.X, y, body.Width, HdrH + 11f + 20f + 14f + 8f + 11f);
             LiquidGlass.DrawBentoCard(g, cAcc, 10f, a);
             DrawCardHeader(g, cAcc, Lang.T("sec.accent"), a);
 
-            float swY = cAcc.Y + HdrH + 12f;
+            float swY = cAcc.Y + HdrH + 11f;
             float swSize = 20f;
             float swSpace = (availW - swSize) / (AccentSwatches.Length - 1);
             for (int i = 0; i < AccentSwatches.Length; i++)
@@ -2712,7 +2714,7 @@ namespace SpotifyVolumeKnob
                 LiquidGlass.DrawOrb(g, dr, sw, _settings.UseCoverColor ? (a * (0.55f + 0.35f * hovT)) : a);
             }
 
-            _hueRect = new RectangleF(gx, swY + swSize + 16f, availW, 8f);
+            _hueRect = new RectangleF(gx, swY + swSize + 14f, availW, 8f);
             using (GraphicsPath hp = Gfx.RoundRect(_hueRect, 4f))
             using (LinearGradientBrush hb = new LinearGradientBrush(Gfx.Inset(_hueRect, -1f), Color.Red, Color.Red, 0f))
             {
@@ -2748,10 +2750,10 @@ namespace SpotifyVolumeKnob
             y = cAcc.Bottom + gap;
 
             // APPEARANCE & TIMING — Background style selector + 2x2 slider grid
-            RectangleF cTune = new RectangleF(body.X, y, body.Width, HdrH + 10f + 162f);
+            RectangleF cTune = new RectangleF(body.X, y, body.Width, HdrH + 9f + 156f);
             LiquidGlass.DrawBentoCard(g, cTune, 10f, a);
             DrawCardHeader(g, cTune, Lang.T("sec.tuning"), a);
-            float by = cTune.Y + HdrH + 10f;
+            float by = cTune.Y + HdrH + 9f;
 
             // Background style row (Glass / Tinted / Transparent)
             float bgSegW = 366f;
@@ -2766,28 +2768,28 @@ namespace SpotifyVolumeKnob
             DrawHelpBadge(g, "help:bgstyle", Math.Min(cTune.X + 16f + bgLblW + 16f, bgSegX - 18f), by + 16f, Lang.T("lbl.bgstyle.sub"), a);
             DrawBgModeGroup(g, bgSegX, by, bgSegW, _settings.BackgroundMode, a);
 
-            DrawDivider(g, cTune.X + 16f, by + 42f, cTune.Width - 32f, a);
+            DrawDivider(g, cTune.X + 16f, by + 40f, cTune.Width - 32f, a);
 
             float colGap = 24f;
             float colW = (cTune.Width - 32f - colGap) * 0.5f;
             float cx1 = cTune.X + 16f;
             float cx2 = cx1 + colW + colGap;
 
-            _sizeRect = DrawSliderRow(g, "slider:size", cx1, colW, by + 52f, Lang.T("lbl.size"), _settings.OsdScalePercent + "%",
+            _sizeRect = DrawSliderRow(g, "slider:size", cx1, colW, by + 48f, Lang.T("lbl.size"), _settings.OsdScalePercent + "%",
                 (_settings.OsdScalePercent - 75f) / 75f, a);
 
             bool bgTransparent = (_settings.BackgroundMode == OverlayBackgroundMode.Transparent);
             float opAlpha = bgTransparent ? (a * 0.42f) : a;
             string opVal = bgTransparent ? Lang.T("opacity.off") : (_settings.OverlayOpacityPercent + "%");
-            _opacityRect = DrawSliderRow(g, "slider:opacity", cx2, colW, by + 52f, Lang.T("lbl.opacity"), opVal,
+            _opacityRect = DrawSliderRow(g, "slider:opacity", cx2, colW, by + 48f, Lang.T("lbl.opacity"), opVal,
                 _settings.OverlayOpacityPercent / 100f, opAlpha);
 
             float hideAlpha = _settings.AlwaysShowOverlay ? (a * 0.42f) : a;
             string hideVal = _settings.AlwaysShowOverlay ? Lang.T("autohide.disabled") : ((_settings.AutoHideMs / 1000f).ToString("0.0") + " s");
-            _hideRect = DrawSliderRow(g, "slider:hide", cx1, colW, by + 108f, Lang.T("lbl.autohide"), hideVal,
+            _hideRect = DrawSliderRow(g, "slider:hide", cx1, colW, by + 102f, Lang.T("lbl.autohide"), hideVal,
                 (_settings.AutoHideMs - 600f) / 4400f, hideAlpha);
 
-            _sensRect = DrawSliderRow(g, "slider:sens", cx2, colW, by + 108f, Lang.T("lbl.sensitivity"), _settings.AudioSensitivityPercent + "%",
+            _sensRect = DrawSliderRow(g, "slider:sens", cx2, colW, by + 102f, Lang.T("lbl.sensitivity"), _settings.AudioSensitivityPercent + "%",
                 (_settings.AudioSensitivityPercent - 50f) / 250f, a);
         }
 
@@ -3254,11 +3256,12 @@ namespace SpotifyVolumeKnob
             ChangelogEntry entry = _whatsNewEntry ?? ChangelogData.CreateFromUpdate(_updater != null ? _updater.Available : null);
             UpdateStatus st = (_updater != null) ? _updater.Status : UpdateStatus.Downloading;
             bool isDone = _whatsNewInstalled;
+            bool isAvail = !isDone && (st == UpdateStatus.Available);
             bool isErr = !isDone && (st == UpdateStatus.Error);
             bool isInst = !isDone && (st == UpdateStatus.Installing);
 
-            // 1. Hero update banner with live progress bar
-            RectangleF hero = new RectangleF(body.X, body.Y, body.Width, 112f);
+            // 1. Hero update banner with live progress bar (or 1-click Install button when previewing available update)
+            RectangleF hero = new RectangleF(body.X, body.Y, body.Width, isAvail ? 128f : 112f);
             Color heroBorder = isErr ? Color.FromArgb(255, 200, 74, 74) : Gfx.Lerp(Color.FromArgb(255, 44, 44, 52), _accentShown, 0.42f);
             using (GraphicsPath hp = Gfx.RoundRect(hero, 12f))
             using (SolidBrush hb = new SolidBrush(Color.FromArgb((int)(255 * a), 24, 24, 29)))
@@ -3284,6 +3287,7 @@ namespace SpotifyVolumeKnob
                 Gfx.DrawCrispText(g, tagTxt, _fBadge, Gfx.A(tagAccent, a), tagR, _dpi, csf);
 
             string statusTxt = isDone ? Lang.T("cl.installed")
+                             : isAvail ? Lang.T("upd.ready")
                              : isErr ? Lang.T("upd.err.short")
                              : (isInst ? Lang.T("upd.installing")
                              : Lang.F("upd.downloading", (int)Math.Round(_shownUpdatePct)));
@@ -3294,18 +3298,37 @@ namespace SpotifyVolumeKnob
             // Big version headline
             Gfx.DrawCrispText(g, "SpotiDial " + entry.Tag, _fPageTitle, Color.FromArgb((int)(255 * a), 255, 255, 255), hero.X + 18f, hero.Y + 44f, _dpi);
 
-            // Full-width live progress bar
-            RectangleF pTrack = new RectangleF(hero.X + 18f, hero.Bottom - 24f, hero.Width - 36f, 6f);
-            using (GraphicsPath ptPath = Gfx.RoundRect(pTrack, 3f))
-            using (SolidBrush ptBr = new SolidBrush(Color.FromArgb((int)(255 * a), 38, 38, 46)))
-                g.FillPath(ptBr, ptPath);
-            float frac = isDone ? 1f : Gfx.Clamp01(_shownUpdatePct / 100f);
-            if (frac > 0.01f)
+            if (isAvail)
             {
-                RectangleF pFill = new RectangleF(pTrack.X, pTrack.Y, Math.Max(6f, pTrack.Width * frac), pTrack.Height);
-                using (GraphicsPath pfPath = Gfx.RoundRect(pFill, 3f))
-                using (SolidBrush pfBr = new SolidBrush(Gfx.A(tagAccent, a)))
-                    g.FillPath(pfBr, pfPath);
+                RectangleF btnR = new RectangleF(hero.X + 18f, hero.Bottom - 40f, hero.Width - 36f, 28f);
+                _hits.Add(new HitItem("btn:update", btnR, null));
+                float uHov = HoverT("btn:update");
+                float uSp = HoverSpring("btn:update");
+                float uPr = PressT("btn:update");
+                RectangleF dr = Gfx.Inset(btnR, -(uSp * 1.4f - uPr * 1.5f));
+                Color bCol = Gfx.Lerp(_accentShown, Gfx.Lighten(_accentShown, 0.14f), uHov);
+                if (uPr > 0.01f) bCol = Gfx.Lerp(bCol, Gfx.Darken(bCol, 0.10f), uPr);
+                using (GraphicsPath bp = Gfx.RoundRect(dr, 7f))
+                using (SolidBrush bb = new SolidBrush(Gfx.A(bCol, a)))
+                    g.FillPath(bb, bp);
+                using (StringFormat csf = CenterFormat())
+                    Gfx.DrawScaledText(g, Lang.F("upd.installbtn", entry.VersionText), _fLabel, Gfx.A(Gfx.ContrastText(bCol), a), dr, _dpi, csf, 1f + uSp * 0.04f - uPr * 0.04f);
+            }
+            else
+            {
+                // Full-width live progress bar
+                RectangleF pTrack = new RectangleF(hero.X + 18f, hero.Bottom - 24f, hero.Width - 36f, 6f);
+                using (GraphicsPath ptPath = Gfx.RoundRect(pTrack, 3f))
+                using (SolidBrush ptBr = new SolidBrush(Color.FromArgb((int)(255 * a), 38, 38, 46)))
+                    g.FillPath(ptBr, ptPath);
+                float frac = isDone ? 1f : Gfx.Clamp01(_shownUpdatePct / 100f);
+                if (frac > 0.01f)
+                {
+                    RectangleF pFill = new RectangleF(pTrack.X, pTrack.Y, Math.Max(6f, pTrack.Width * frac), pTrack.Height);
+                    using (GraphicsPath pfPath = Gfx.RoundRect(pFill, 3f))
+                    using (SolidBrush pfBr = new SolidBrush(Gfx.A(tagAccent, a)))
+                        g.FillPath(pfBr, pfPath);
+                }
             }
 
             // 2. Numbered feature highlight tiles (distinct from Changelog timeline!)
@@ -3382,7 +3405,7 @@ namespace SpotifyVolumeKnob
                     g.DrawLine(up, gr.X, gr.Bottom - 2f, gr.Right - 2f, gr.Bottom - 2f);
             }
 
-            string note = isDone ? Lang.T("cl.allset") : Lang.T("cl.autorestart");
+            string note = isDone ? Lang.T("cl.allset") : (isAvail ? Lang.T("upd.clickhint") : Lang.T("cl.autorestart"));
             float nw = Gfx.MeasureCrispWidth(g, note, _fBadge, _dpi);
             Gfx.DrawCrispText(g, note, _fBadge, Color.FromArgb((int)(255 * a), 130, 134, 146), body.Right - nw, fy + 5f, _dpi);
         }
