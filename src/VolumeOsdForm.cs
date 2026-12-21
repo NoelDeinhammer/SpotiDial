@@ -74,6 +74,8 @@ namespace SpotifyVolumeKnob
         private bool _appliedClickThrough;
         private bool IsSelectiveClickThrough { get { return _alwaysShowOverlay && _clickThrough && _clickThroughAllowControls && !_moveMode; } }
         private bool _showTrackInfo = true;
+        private bool _scrollLongTitles;
+        private bool _marqueeActive;
         private OverlayIconMode _iconMode = OverlayIconMode.AlbumCover;
         private OverlayRevealMode _ctrlMode = OverlayRevealMode.Hover;
         private bool _showExtraControls = true;
@@ -659,10 +661,16 @@ namespace SpotifyVolumeKnob
 
         public void ApplyAppearance(Color accent, int scalePercent, int autoHideMs, bool showTrackInfo, OverlayIconMode iconMode, bool useCoverColor, OverlayRevealMode controlsMode, OverlayRevealMode progressMode, bool alwaysShowOverlay, int audioSensitivityPercent, bool showExtraControls, int overlayOpacityPercent, OverlayBackgroundMode backgroundMode, bool clickThrough, bool clickThroughAllowControls)
         {
+            ApplyAppearance(accent, scalePercent, autoHideMs, showTrackInfo, iconMode, useCoverColor, controlsMode, progressMode, alwaysShowOverlay, audioSensitivityPercent, showExtraControls, overlayOpacityPercent, backgroundMode, clickThrough, clickThroughAllowControls, _scrollLongTitles);
+        }
+
+        public void ApplyAppearance(Color accent, int scalePercent, int autoHideMs, bool showTrackInfo, OverlayIconMode iconMode, bool useCoverColor, OverlayRevealMode controlsMode, OverlayRevealMode progressMode, bool alwaysShowOverlay, int audioSensitivityPercent, bool showExtraControls, int overlayOpacityPercent, OverlayBackgroundMode backgroundMode, bool clickThrough, bool clickThroughAllowControls, bool scrollLongTitles)
+        {
             bool layoutChanged = (iconMode != _iconMode || controlsMode != _ctrlMode || progressMode != _progMode);
             bool bgChanged = (backgroundMode != _bgMode);
             bool opacityRevealed = (_overlayOpacityPct >= 100 && overlayOpacityPercent < 100);
             bool prevAlways = _alwaysShowOverlay;
+            bool scrollTurnedOn = (!_scrollLongTitles && scrollLongTitles);
 
             _accent = accent;
             _userScale = Math.Max(0.7f, Math.Min(1.6f, scalePercent / 100f));
@@ -676,6 +684,8 @@ namespace SpotifyVolumeKnob
             _bgMode = backgroundMode;
             _overlayOpacityPct = Math.Max(0, Math.Min(100, overlayOpacityPercent));
             _showTrackInfo = showTrackInfo;
+            _scrollLongTitles = scrollLongTitles;
+            if (scrollTurnedOn) _marqueeStartMs = _clock.Elapsed.TotalMilliseconds;
             _iconMode = iconMode;
             _useCoverColor = useCoverColor;
             _ctrlMode = controlsMode;
@@ -1833,8 +1843,8 @@ namespace SpotifyVolumeKnob
             }
             else
             {
-                // Steady ambient playback: 40 FPS for live EQ/Wave, 30 FPS for Vinyl/Cassette/Hi-Fi, 24 FPS for subtle motion
-                int ambFps = (_iconMode == OverlayIconMode.Equalizer || _iconMode == OverlayIconMode.Waveform) ? 40
+                // Steady ambient playback: 40 FPS for live EQ/Wave or scrolling marquee, 30 FPS for Vinyl/Cassette/Hi-Fi, 24 FPS otherwise
+                int ambFps = (_iconMode == OverlayIconMode.Equalizer || _iconMode == OverlayIconMode.Waveform || _marqueeActive) ? 40
                            : ((_iconMode == OverlayIconMode.Vinyl || _iconMode == OverlayIconMode.Cassette || _iconMode == OverlayIconMode.HiFiReceiver) ? 30 : 24);
                 _pacer.SetTargetFps(ambFps);
             }
@@ -2518,6 +2528,7 @@ namespace SpotifyVolumeKnob
                     _volBarRect = RectangleF.Empty;
                     _progBarRect = RectangleF.Empty;
                     _dialRadius = 0f;
+                    _marqueeActive = false;
 
                     switch (_iconMode)
                     {
@@ -3236,14 +3247,11 @@ namespace SpotifyVolumeKnob
                 }
                 else
                 {
-                    using (StringFormat csf = CenterFormat())
-                    {
-                        csf.Trimming = StringTrimming.EllipsisCharacter;
-                        Gfx.DrawCrispText(g, curTitle, _fontPillTitle, Color.FromArgb(246, 248, 250),
-                            new RectangleF(card.X + 14f, discR.Bottom + 12f, card.Width - 28f, 19f), _scale, csf);
-                        Gfx.DrawCrispText(g, curArtist, _fontArtist, Color.FromArgb(164, 170, 182),
-                            new RectangleF(card.X + 14f, discR.Bottom + 31f, card.Width - 28f, 17f), _scale, csf);
-                    }
+                    double marqueeAgeSec = Math.Max(0.0, (now - _marqueeStartMs) / 1000.0);
+                    DrawClippedMarquee(g, curTitle, _fontPillTitle, Color.FromArgb(246, 248, 250),
+                        new RectangleF(card.X + 14f, discR.Bottom + 12f, card.Width - 28f, 19f), 0f, marqueeAgeSec, true);
+                    DrawClippedMarquee(g, curArtist, _fontArtist, Color.FromArgb(164, 170, 182),
+                        new RectangleF(card.X + 14f, discR.Bottom + 31f, card.Width - 28f, 17f), 0f, marqueeAgeSec, true);
                 }
             }
 
@@ -5765,22 +5773,61 @@ namespace SpotifyVolumeKnob
 
         private void DrawClippedMarquee(Graphics g, string text, Font physFont, Color color, RectangleF box, float slideOffsetX, double ageSec)
         {
+            DrawClippedMarquee(g, text, physFont, color, box, slideOffsetX, ageSec, false);
+        }
+
+        private void DrawClippedMarquee(Graphics g, string text, Font physFont, Color color, RectangleF box, float slideOffsetX, double ageSec, bool centerWhenFits)
+        {
             if (string.IsNullOrEmpty(text) || color.A <= 2) return;
 
             float textW = Gfx.MeasureCrispWidth(g, text, physFont, _scale) + 2f;
-            float scrollX = 0f;
-            float gap = 36f;
-            bool scrolling = (textW > box.Width && ageSec > 1.2);
-            if (!scrolling && Math.Abs(slideOffsetX) < 0.1f)
+            bool fits = (textW <= box.Width);
+            bool canScroll = (_scrollLongTitles && !fits);
+
+            if (!canScroll && Math.Abs(slideOffsetX) < 0.1f)
             {
                 using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
                 {
                     sf.FormatFlags |= StringFormatFlags.NoWrap;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    if (centerWhenFits)
+                    {
+                        sf.Alignment = StringAlignment.Center;
+                        sf.LineAlignment = StringAlignment.Center;
+                    }
                     Gfx.DrawCrispText(g, text, physFont, color, box, _scale, sf);
                 }
                 return;
             }
-            if (scrolling) scrollX = (float)(((ageSec - 1.2) * 32.0) % (textW + gap));
+
+            float gap = 36f;
+            float scrollX = 0f;
+            bool scrolling = false;
+            if (canScroll)
+            {
+                _marqueeActive = true;
+                const double PauseSec = 1.2;
+                const double SpeedPx = 32.0;
+                double cycleSec = PauseSec + (textW + gap) / SpeedPx;
+                double phase = (ageSec >= 0.0) ? (ageSec % cycleSec) : 0.0;
+                if (phase > PauseSec)
+                {
+                    scrolling = true;
+                    scrollX = (float)((phase - PauseSec) * SpeedPx);
+                }
+            }
+
+            if (!scrolling && Math.Abs(slideOffsetX) < 0.1f)
+            {
+                // Resting at start of marquee cycle: clean left-aligned clipped text (no "..." flash before scroll!)
+                using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+                {
+                    sf.FormatFlags |= StringFormatFlags.NoWrap;
+                    if (centerWhenFits) sf.LineAlignment = StringAlignment.Center;
+                    Gfx.DrawCrispText(g, text, physFont, color, box, _scale, sf);
+                }
+                return;
+            }
 
             GraphicsState st = g.Save();
             g.ResetTransform();
@@ -5792,6 +5839,11 @@ namespace SpotifyVolumeKnob
 
             float drawX = (box.X + slideOffsetX - scrollX) * _scale;
             float drawY = box.Y * _scale;
+            if (centerWhenFits)
+            {
+                float lh = physFont.GetHeight(g);
+                drawY = physBox.Y + Math.Max(0f, (physBox.Height - lh) * 0.5f);
+            }
             if (!scrolling && Math.Abs(slideOffsetX) < 0.1f)
             {
                 drawX = (float)Math.Round(drawX);
