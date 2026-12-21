@@ -53,7 +53,9 @@ namespace SpotifyVolumeKnob
         {
             Add("app.title", "Spotify Volume Knob", "Spotify Volume Knob");
             Add("app.short", "Volume Knob", "Volume Knob");
-            Add("tag.version", "v3.1", "v3.1");
+            Version ver = AppUpdater.CurrentVersion;
+            string shortVer = (ver.Build > 0) ? ("v" + ver.Major + "." + ver.Minor + "." + ver.Build) : ("v" + ver.Major + "." + ver.Minor);
+            Add("tag.version", shortVer, shortVer);
             Add("tag.portable", "Portable", "Portable");
             Add("tab.general", "General", "Allgemein");
             Add("tab.appearance", "Appearance", "Aussehen");
@@ -112,6 +114,10 @@ namespace SpotifyVolumeKnob
             Add("opt.osd.sub", "Liquid glass pill whenever something changes", "Liquid-Glass-Pille bei jeder Änderung");
             Add("opt.alwaysshow", "Keep overlay visible", "Overlay immer anzeigen");
             Add("opt.alwaysshow.sub", "Stay on screen instead of auto-hiding", "Bleibt sichtbar statt automatisch auszublenden");
+            Add("opt.clickthrough", "Click-through overlay", "Klicks durchlassen");
+            Add("opt.clickthrough.sub", "Clicks pass straight through to apps & games behind the overlay.\nUse Move overlay to reposition it anytime.", "Klicks gehen direkt an Apps & Spiele dahinter durch.\nZum Verschieben jederzeit „Overlay verschieben“ nutzen.");
+            Add("opt.clickthrough.ctrl", "Interactive buttons & sliders", "Buttons & Regler bedienbar");
+            Add("opt.clickthrough.ctrl.sub", "Volume bars, knobs, seek bar & playback buttons stay clickable\nwhile the rest of the overlay passes clicks through.", "Lautstärke-Regler, Fortschritt & Wiedergabe-Buttons bleiben klickbar,\nwährend der Rest des Overlays Klicks durchlässt.");
             Add("autohide.disabled", "Always on", "Immer an");
             Add("opt.track", "Show current track", "Aktuellen Titel anzeigen");
             Add("opt.track.sub", "Animated song title, artist & equalizer bars", "Animierter Songtitel, Künstler & Equalizer");
