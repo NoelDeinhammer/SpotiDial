@@ -114,7 +114,7 @@ namespace SpotifyVolumeKnob
 
             _sharedBackdrop = new BackdropCapture(1.32f);
             _osd = new VolumeOsdForm(_dpi, _sharedBackdrop);
-            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode, _settings.AlwaysShowOverlay, _settings.AudioSensitivityPercent, _settings.ShowExtraControls, _settings.OverlayOpacityPercent, _settings.BackgroundMode, _settings.ClickThroughOverlay, _settings.ClickThroughAllowControls);
+            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode, _settings.AlwaysShowOverlay, _settings.AudioSensitivityPercent, _settings.ShowExtraControls, _settings.OverlayOpacityPercent, _settings.BackgroundMode, _settings.ClickThroughOverlay, _settings.ClickThroughAllowControls, _settings.ScrollLongTitles);
             _osd.LoadSavedPosition(_settings.HasCustomPosition, _settings.CardX, _settings.CardY);
             _osd.PositionCommitted += OnOverlayPositionCommitted;
             _osd.HiddenIdle += OnWindowHiddenIdle;
@@ -636,7 +636,7 @@ namespace SpotifyVolumeKnob
             Gfx.ActiveFont = _settings.UiFont;
             _trayMenu.RefreshFonts();
             _input.Configure(_settings.Bindings, _settings.MainHold, _settings.MouseWheelEnabled);
-            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode, _settings.AlwaysShowOverlay, _settings.AudioSensitivityPercent, _settings.ShowExtraControls, _settings.OverlayOpacityPercent, _settings.BackgroundMode, _settings.ClickThroughOverlay, _settings.ClickThroughAllowControls);
+            _osd.ApplyAppearance(_settings.Accent, _settings.OsdScalePercent, _settings.AutoHideMs, _settings.ShowTrackInfo, _settings.IconMode, _settings.UseCoverColor, _settings.PlaybackControlsMode, _settings.SongProgressMode, _settings.AlwaysShowOverlay, _settings.AudioSensitivityPercent, _settings.ShowExtraControls, _settings.OverlayOpacityPercent, _settings.BackgroundMode, _settings.ClickThroughOverlay, _settings.ClickThroughAllowControls, _settings.ScrollLongTitles);
             if (_settings.ShowOsd && _settings.AlwaysShowOverlay) _osd.EnsureAlwaysVisible();
             else if (!_settings.ShowOsd && _osd.IsOverlayVisible) _osd.HideImmediately();
             _osd.RefreshLanguage();

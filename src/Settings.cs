@@ -72,6 +72,7 @@ namespace SpotifyVolumeKnob
         public bool ClickThroughOverlay { get; set; }
         public bool ClickThroughAllowControls { get; set; }
         public bool ShowTrackInfo { get; set; }
+        public bool ScrollLongTitles { get; set; }
         public bool ShowOnTrackChange { get; set; }
         public OverlayIconMode IconMode { get; set; }
         public OverlayRevealMode PlaybackControlsMode { get; set; }
@@ -108,6 +109,7 @@ namespace SpotifyVolumeKnob
             ClickThroughOverlay = false;
             ClickThroughAllowControls = false;
             ShowTrackInfo = true;
+            ScrollLongTitles = false;
             ShowOnTrackChange = true;
             IconMode = OverlayIconMode.AlbumCover;
             PlaybackControlsMode = OverlayRevealMode.Hover;
@@ -359,6 +361,9 @@ namespace SpotifyVolumeKnob
                         case "showtrackinfo":
                             if (bool.TryParse(val, out bv)) s.ShowTrackInfo = bv;
                             break;
+                        case "scrolllongtitles":
+                            if (bool.TryParse(val, out bv)) s.ScrollLongTitles = bv;
+                            break;
                         case "showontrackchange":
                             if (bool.TryParse(val, out bv)) s.ShowOnTrackChange = bv;
                             break;
@@ -491,6 +496,7 @@ namespace SpotifyVolumeKnob
             sb.AppendLine("ClickThroughOverlay=" + ClickThroughOverlay.ToString());
             sb.AppendLine("ClickThroughAllowControls=" + ClickThroughAllowControls.ToString());
             sb.AppendLine("ShowTrackInfo=" + ShowTrackInfo.ToString());
+            sb.AppendLine("ScrollLongTitles=" + ScrollLongTitles.ToString());
             sb.AppendLine("ShowOnTrackChange=" + ShowOnTrackChange.ToString());
             sb.AppendLine("IconMode=" + IconMode.ToString());
             sb.AppendLine("PlaybackControlsMode=" + PlaybackControlsMode.ToString());

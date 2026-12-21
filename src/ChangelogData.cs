@@ -290,6 +290,20 @@ namespace SpotifyVolumeKnob
             Version curVer = AppUpdater.CurrentVersion;
             List<ChangelogEntry> list = new List<ChangelogEntry>();
 
+            Add(list, "v3.2.2", "2026-12-21",
+                de ? "Scrollende Songtitel & kompaktere Overlay-Einstellungen" : "Scrolling Song Titles & Bundled Overlay Settings",
+                de ? new string[]
+                {
+                    "Neue Songtitel-Auswahl (Aus / Kürzen / Scrollen) für alle 9 Overlay-Layouts inkl. Vinyl",
+                    "Lange Songtitel und Künstler pausieren kurz am Anfang und scrollen sanft bei 40 FPS durch",
+                    "Overlay-Einstellungen übersichtlich in 3-fach-Regler gebündelt (Sichtbarkeit, Klicks durchlassen, Songtitel)"
+                } : new string[]
+                {
+                    "New Song title mode (Off / Trim / Scroll) working across all 9 overlay layouts including Vinyl",
+                    "Long song titles & artists pause briefly at the start and glide smoothly at 40 FPS instead of ending with ...",
+                    "Bundled Overlay display switches into clean 3-way segmented controls (Visibility, Click-through, Song title)"
+                }, curVer);
+
             Add(list, "v3.2.1", "2026-12-21",
                 de ? "Click-Through-Overlay & bedienbare Controls" : "Click-Through Overlay & Interactive Controls",
                 de ? new string[]
@@ -304,22 +318,6 @@ namespace SpotifyVolumeKnob
                     "Optional Interactive buttons & sliders sub-toggle keeps volume bars, knobs, seek bar & playback buttons clickable",
                     "Move overlay automatically pauses click-through while repositioning",
                     "Sidebar version badge now reads dynamically from the app version"
-                }, curVer);
-
-            Add(list, "v3.2.1", "2026-12-21",
-                de ? "Click-Through-Overlay & selektive Steuerung" : "Click-Through Overlay & Selective Controls",
-                de ? new string[]
-                {
-                    "Neuer Schalter „Klicks durchlassen“ erscheint automatisch unter „Overlay immer anzeigen“",
-                    "Zusätzliche Option „Buttons & Regler bedienbar“: Klicks gehen durchs Overlay durch, aber Regler & Buttons (Lautstärke, Shuffle, Play etc.) bleiben direkt klickbar",
-                    "Verschiebe-Modus pausiert Click-Through automatisch zum Neupositionieren",
-                    "Seitenleisten-Versionsanzeige liest die App-Version jetzt dynamisch aus"
-                } : new string[]
-                {
-                    "New Click-through overlay sub-toggle smoothly expands beneath Keep overlay visible",
-                    "Optional Interactive buttons & sliders mode: clicks pass through the card body while volume bars, knobs, seek bar & playback buttons stay clickable",
-                    "Move mode automatically pauses click-through so you can always reposition the overlay",
-                    "Sidebar version label now reads the assembly version dynamically"
                 }, curVer);
 
             Add(list, "v3.2.0", "2026-12-21",
