@@ -290,6 +290,20 @@ namespace SpotifyVolumeKnob
             Version curVer = AppUpdater.CurrentVersion;
             List<ChangelogEntry> list = new List<ChangelogEntry>();
 
+            Add(list, "v3.3.1", "2026-12-22",
+                de ? "Hochkant-Fullscreen, ruhiger Hover-Text & Skip-Text-Fix" : "Portrait Fullscreen, Flicker-Free Hover Text & Skip Fix",
+                de ? new string[]
+                {
+                    "Eigenes Hochkant-Layout (9:16) für Fullscreen: großes vertikales Cover & Vinyl, zentriertes 3-Reihen-Dock & verzerrungsfreie Backdrops",
+                    "Hover-Texte in den Einstellungen flackern und verdunkeln sich beim Hovern/Verlassen nicht mehr und behalten konstant ihre Farbe",
+                    "„Nächster Titel“ / „Vorheriger Titel“-Anzeige in Cover-, Compact-, Wave- und EQ-Overlays wechselt nach dem Skippen wieder sauber auf %"
+                } : new string[]
+                {
+                    "Dedicated portrait (9:16) Fullscreen layout with bold vertical Cover & Vinyl stacking, centered 3-row dock & aspect-correct backdrops",
+                    "Eliminated Settings hover text flicker and darkening — button text now scales smoothly down while keeping constant color & brightness",
+                    "Fixed Next/Previous track text getting stuck in Cover, Compact, Wave & EQ overlays so it cleanly returns to volume %"
+                }, curVer);
+
             Add(list, "v3.3.0", "2026-12-22",
                 de ? "Fullscreen-Studio (Test), Cover-Hintergründe & Live-Sync" : "Fullscreen Studio (Test), Artwork Backdrops & Live Sync",
                 de ? new string[]

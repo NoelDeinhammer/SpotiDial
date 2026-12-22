@@ -608,6 +608,9 @@ namespace SpotifyVolumeKnob
         }
 
         [ThreadStatic] internal static bool TransparentSurfaceText;
+        private static LayeredSurface _scaledTextScratch;
+        private static int[] _scaledZeroRow;
+        private static int[] _scaledWorkRow;
 
         internal static void SetActiveSurface(IntPtr memDc, IntPtr bits, int width, int height)
         {
@@ -1081,24 +1084,22 @@ namespace SpotifyVolumeKnob
 
         /// <summary>
         /// Draws text with silky sub-pixel fractional scaling around its alignment anchor
-        /// (delegating directly to Win32 ClearType DrawCrispText at 1.0x rest scale).
+        /// using the exact same Win32 GDI HFONT + DrawTextW metrics/kerning/baseline as DrawCrispText
+        /// (eliminating any GDI+/GDI rasterizer snap or flicker when fading back to 1.0x rest scale).
         /// </summary>
         public static void DrawScaledText(Graphics g, string text, Font physFont, Color color, RectangleF logicalRect, float dpiScale, StringFormat sf, float textScale)
         {
             if (string.IsNullOrEmpty(text) || color.A <= 4) return;
-            if (Math.Abs(textScale - 1f) < 0.004f)
+            if (Math.Abs(textScale - 1f) < 0.002f)
             {
                 DrawCrispText(g, text, physFont, color, logicalRect, dpiScale, sf);
                 return;
             }
 
-            GraphicsState st = g.Save();
-            g.ResetTransform();
-
-            float px = logicalRect.X * dpiScale;
-            float py = logicalRect.Y * dpiScale;
-            float pw = logicalRect.Width * dpiScale;
-            float ph = logicalRect.Height * dpiScale;
+            float px = (float)Math.Round(logicalRect.X * dpiScale);
+            float py = (float)Math.Round(logicalRect.Y * dpiScale);
+            float pw = (float)Math.Round(logicalRect.Width * dpiScale);
+            float ph = (float)Math.Round(logicalRect.Height * dpiScale);
 
             StringAlignment hAlign = (sf != null) ? sf.Alignment : StringAlignment.Near;
             StringAlignment vAlign = (sf != null) ? sf.LineAlignment : StringAlignment.Near;
@@ -1108,6 +1109,122 @@ namespace SpotifyVolumeKnob
             float ay = (vAlign == StringAlignment.Center) ? (py + ph * 0.5f)
                      : (vAlign == StringAlignment.Far ? (py + ph) : py);
 
+            if (!TransparentSurfaceText && _activeDc != IntPtr.Zero && _activeBits != IntPtr.Zero && pw >= 2f && ph >= 2f)
+            {
+                int ipw = Math.Max(4, Math.Min(1160, (int)pw));
+                int iph = Math.Max(4, Math.Min(140, (int)ph));
+                int pad = 4;
+                int sw = ipw + pad * 2;
+                int sh = iph + pad * 2;
+
+                if (_scaledTextScratch == null) _scaledTextScratch = new LayeredSurface();
+                int capW = Math.Max(_scaledTextScratch.Width, sw);
+                int capH = Math.Max(_scaledTextScratch.Height, sh);
+                Bitmap scratchBmp = _scaledTextScratch.BeginDraw(capW, capH);
+                IntPtr sDc = _scaledTextScratch.MemDc;
+                IntPtr sBits = _scaledTextScratch.Bits;
+
+                if (scratchBmp != null && sDc != IntPtr.Zero && sBits != IntPtr.Zero)
+                {
+                    if (_scaledZeroRow == null || _scaledZeroRow.Length < sw) _scaledZeroRow = new int[sw];
+                    if (_scaledWorkRow == null || _scaledWorkRow.Length < sw) _scaledWorkRow = new int[sw];
+                    int strideBytes = capW * 4;
+
+                    // Clear only the tiny sw x sh work area to pure black (0)
+                    for (int y = 0; y < sh; y++)
+                    {
+                        Marshal.Copy(_scaledZeroRow, 0, IntPtr.Add(sBits, y * strideBytes), sw);
+                    }
+
+                    uint fmt = Native.DT_SINGLELINE | Native.DT_NOPREFIX;
+                    if (hAlign == StringAlignment.Center) fmt |= Native.DT_CENTER;
+                    else if (hAlign == StringAlignment.Far) fmt |= Native.DT_RIGHT;
+                    else fmt |= Native.DT_LEFT;
+
+                    if (vAlign == StringAlignment.Center) fmt |= Native.DT_VCENTER;
+                    else if (vAlign == StringAlignment.Far) fmt |= Native.DT_BOTTOM;
+
+                    if (sf != null && (sf.Trimming == StringTrimming.EllipsisCharacter || sf.Trimming == StringTrimming.EllipsisWord))
+                        fmt |= Native.DT_END_ELLIPSIS;
+
+                    int savedDc = Native.SaveDC(sDc);
+                    Native.IntersectClipRect(sDc, 0, 0, sw, sh);
+                    IntPtr hFont = GetCachedHFont(physFont);
+                    IntPtr oldFont = Native.SelectObject(sDc, hFont);
+                    Native.SetBkMode(sDc, Native.GDI_TRANSPARENT);
+                    Native.SetTextColor(sDc, 0x00FFFFFFu);
+                    Native.RECT tr = new Native.RECT(pad, pad, pad + ipw, pad + iph);
+                    Native.DrawTextW(sDc, text, text.Length, ref tr, fmt);
+                    Native.SelectObject(sDc, oldFont);
+                    Native.RestoreDC(sDc, savedDc);
+
+                    // Convert Win32 GDI glyph coverage (white-on-black) to exact premultiplied ARGB color.
+                    // Compensate for sRGB bilinear thin-stem energy loss proportionally to |scale - 1|
+                    // so hovered/scaled text keeps the exact same perceived brightness as 1.0x ClearType!
+                    int cR = color.R;
+                    int cG = color.G;
+                    int cB = color.B;
+                    int cA = color.A;
+                    float blurAmt = Clamp01(Math.Abs(textScale - 1f) / 0.045f);
+                    float boost = (Luma(color) >= 0.45f ? 0.88f : 0.48f) * blurAmt;
+                    int[] row = _scaledWorkRow;
+                    for (int y = 0; y < sh; y++)
+                    {
+                        IntPtr rp = IntPtr.Add(sBits, y * strideBytes);
+                        Marshal.Copy(rp, row, 0, sw);
+                        for (int x = 0; x < sw; x++)
+                        {
+                            int p = row[x];
+                            if ((p & 0x00FFFFFF) == 0)
+                            {
+                                row[x] = 0;
+                                continue;
+                            }
+                            int cov = (((p >> 16) & 0xFF) + ((p >> 8) & 0xFF) + (p & 0xFF) + 1) / 3;
+                            if (boost > 0.001f && cov > 0 && cov < 255)
+                            {
+                                cov = Math.Min(255, cov + (int)(boost * cov * (255 - cov) / 255f + 0.5f));
+                            }
+                            int a = (cov * cA + 127) / 255;
+                            if (a <= 0)
+                            {
+                                row[x] = 0;
+                            }
+                            else
+                            {
+                                int pr = (cR * a + 127) / 255;
+                                int pg = (cG * a + 127) / 255;
+                                int pb = (cB * a + 127) / 255;
+                                row[x] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+                            }
+                        }
+                        Marshal.Copy(row, 0, rp, sw);
+                    }
+
+                    float dw = sw * textScale;
+                    float dh = sh * textScale;
+                    float dx = ax + (px - pad - ax) * textScale;
+                    float dy = ay + (py - pad - ay) * textScale;
+
+                    GraphicsState gSt = g.Save();
+                    g.ResetTransform();
+                    InterpolationMode prevInterp = g.InterpolationMode;
+                    PixelOffsetMode prevPom = g.PixelOffsetMode;
+                    g.InterpolationMode = InterpolationMode.Bilinear;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    g.DrawImage(scratchBmp,
+                        new RectangleF(dx, dy, dw, dh),
+                        new RectangleF(0f, 0f, sw, sh),
+                        GraphicsUnit.Pixel);
+                    g.InterpolationMode = prevInterp;
+                    g.PixelOffsetMode = prevPom;
+                    g.Restore(gSt);
+                    return;
+                }
+            }
+
+            GraphicsState st = g.Save();
+            g.ResetTransform();
             g.TranslateTransform(ax, ay);
             g.ScaleTransform(textScale, textScale);
             g.TranslateTransform(-ax, -ay);
