@@ -1,4 +1,4 @@
-SpotiDial (Portable)
+Audial (Portable)
 
 Hold a hotkey (default: Ctrl) and use your volume knob or scroll wheel to change only Spotify's volume.
 
@@ -22,4 +22,4 @@ Windows SmartScreen:
 The app isn't code-signed. If Windows shows a warning on first launch, click "More info" -> "Run anyway".
 
 Source & updates:
-https://github.com/NoelDeinhammer/SpotiDial
+https://github.com/SplxtSmly/Audial

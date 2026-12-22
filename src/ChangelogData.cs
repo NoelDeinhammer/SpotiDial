@@ -136,7 +136,7 @@ namespace SpotifyVolumeKnob
             e.Tag = "v" + curText;
             e.VersionText = curText;
             e.DateText = DateTime.Now.ToString("yyyy-MM-dd");
-            e.Title = "SpotiDial " + e.Tag;
+            e.Title = "Audial " + e.Tag;
             e.ReleaseUrl = ReleaseUrlForTag(e.Tag);
             e.Highlights = new string[] { Lang.T("cl.fallback.note") };
             e.IsCurrent = true;
@@ -190,7 +190,7 @@ namespace SpotifyVolumeKnob
             e.Tag = (info != null && !string.IsNullOrEmpty(info.Tag)) ? info.Tag : ("v" + (info != null ? info.VersionText : AppUpdater.CurrentVersionText));
             e.VersionText = (info != null && !string.IsNullOrEmpty(info.VersionText)) ? info.VersionText : e.Tag.TrimStart('v', 'V');
             e.DateText = DateTime.Now.ToString("yyyy-MM-dd");
-            e.Title = "SpotiDial " + e.Tag;
+            e.Title = "Audial " + e.Tag;
             e.ReleaseUrl = (info != null && !string.IsNullOrEmpty(info.ReleaseUrl)) ? info.ReleaseUrl : ReleaseUrlForTag(e.Tag);
             e.IsIncoming = true;
 
@@ -463,7 +463,7 @@ namespace SpotifyVolumeKnob
                 }, curVer);
 
             Add(list, "v2.7.0", "2026-12-19",
-                de ? "SpotiDial — 6 Layouts & RAM-Optimierung" : "SpotiDial — 6 Layouts & Memory Overhaul",
+                de ? "Audial - 6 Layouts & RAM-Optimierung" : "Audial - 6 Layouts & Memory Overhaul",
                 de ? new string[]
                 {
                     "6 eigenständige Layouts (Cover, Kompakt, Rad, Vinyl, EQ, Welle)",

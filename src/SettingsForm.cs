@@ -275,7 +275,7 @@ namespace SpotifyVolumeKnob
             _onChanged = onChanged;
             _dpi = dpiScale <= 0f ? 1f : dpiScale;
 
-            Text = "Spotify Volume Knob";
+            Text = "Audial";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
@@ -2063,13 +2063,9 @@ namespace SpotifyVolumeKnob
 
         private void DrawSidebar(Graphics g, RectangleF rail)
         {
-            // Minimal brand mark (matte solid accent circle — no glossy shine)
+            // Dynamic Audial C1 brand mark (tracks accent / cover color live)
             RectangleF mark = new RectangleF(rail.X + 16f, rail.Y + 17f, 30f, 30f);
-            using (SolidBrush mb = new SolidBrush(_accentShown))
-            {
-                g.FillEllipse(mb, mark);
-            }
-            DrawMiniWaves(g, mark, Gfx.ContrastText(_accentShown));
+            LiquidGlass.DrawAudialLogo(g, mark, _accentShown, true);
 
             Gfx.DrawCrispText(g, Lang.T("app.short"), _fBrand, Color.FromArgb(255, 242, 242, 245), rail.X + 54f, rail.Y + 15f, _dpi);
 
@@ -3689,7 +3685,7 @@ namespace SpotifyVolumeKnob
                 hero.Right - 18f - stW, hero.Y + 18f, _dpi);
 
             // Big version headline
-            Gfx.DrawCrispText(g, "SpotiDial " + entry.Tag, _fPageTitle, Color.FromArgb((int)(255 * a), 255, 255, 255), hero.X + 18f, hero.Y + 44f, _dpi);
+            Gfx.DrawCrispText(g, "Audial " + entry.Tag, _fPageTitle, Color.FromArgb((int)(255 * a), 255, 255, 255), hero.X + 18f, hero.Y + 44f, _dpi);
 
             if (isAvail)
             {

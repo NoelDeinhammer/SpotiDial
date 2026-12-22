@@ -39,8 +39,8 @@ namespace SpotifyVolumeKnob
     /// </summary>
     public sealed class AppUpdater : IDisposable
     {
-        public const string RepoOwner = "NoelDeinhammer";
-        public const string RepoName = "SpotiDial";
+        public const string RepoOwner = "SplxtSmly";
+        public const string RepoName = "Audial";
         public const string AssetName = "SpotifyVolumeKnob.exe";
         public const string LatestApiUrl = "https://api.github.com/repos/" + RepoOwner + "/" + RepoName + "/releases/latest";
         public const string ManifestRawUrl = "https://raw.githubusercontent.com/" + RepoOwner + "/" + RepoName + "/main/version.json";
@@ -652,7 +652,7 @@ namespace SpotifyVolumeKnob
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
-            req.UserAgent = "SpotiDial-Updater/" + CurrentVersionText;
+            req.UserAgent = "Audial-Updater/" + CurrentVersionText;
             req.Timeout = 15000;
             req.ReadWriteTimeout = 20000;
             req.AllowAutoRedirect = true;
@@ -692,7 +692,7 @@ namespace SpotifyVolumeKnob
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
-            req.UserAgent = "SpotiDial-Updater/" + CurrentVersionText;
+            req.UserAgent = "Audial-Updater/" + CurrentVersionText;
             req.Accept = "application/vnd.github+json, application/json";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
