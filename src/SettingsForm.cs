@@ -1055,17 +1055,30 @@ namespace SpotifyVolumeKnob
                     string k = _animKeyBuf[i];
                     SpringVal s = _hoverSpring[k];
                     float target = (k == _hoveredId) ? 1f : 0f;
-                    if (Math.Abs(target - s.Pos) > 0.002f || Math.Abs(s.Vel) > 0.015f)
+                    if (target <= 0f)
+                    {
+                        // Smooth monotonic ease-out on hover leave (zero negative bounce or text flicker)
+                        if (s.Pos > 0.002f)
+                        {
+                            s.Pos = Gfx.Approach(s.Pos, 0f, dt, 13f);
+                            s.Vel = 0f;
+                            active = true;
+                        }
+                        else
+                        {
+                            _hoverSpring.Remove(k);
+                        }
+                    }
+                    else if (Math.Abs(target - s.Pos) > 0.002f || Math.Abs(s.Vel) > 0.015f)
                     {
                         for (int st = 0; st < subSteps; st++)
                         {
-                            float force = (target - s.Pos) * 340f;
-                            s.Vel = (s.Vel + force * sdt) * (float)Math.Exp(-21f * sdt);
+                            float force = (target - s.Pos) * 320f;
+                            s.Vel = (s.Vel + force * sdt) * (float)Math.Exp(-32f * sdt);
                             s.Pos += s.Vel * sdt;
                         }
                         active = true;
                     }
-                    else if (target <= 0f) _hoverSpring.Remove(k);
                     else { s.Pos = 1f; s.Vel = 0f; }
                 }
             }
@@ -2155,9 +2168,8 @@ namespace SpotifyVolumeKnob
                 }
                 DrawButtonPulses(g, nid, drawNr, 8f, 1f);
 
-                float bright = Gfx.Clamp01(activeBlend + hovRaw * 0.75f);
-                Color ic = Gfx.Lerp(Color.FromArgb(255, 130, 130, 140), Color.White, bright);
-                Color tc = Gfx.Lerp(Color.FromArgb(255, 162, 162, 172), Color.White, bright);
+                Color ic = Gfx.Lerp(Color.FromArgb(255, 146, 146, 158), Color.White, activeBlend);
+                Color tc = Gfx.Lerp(Color.FromArgb(255, 184, 184, 194), Color.White, activeBlend);
 
                 float iconAnim = hovSp + ClickKick(nid) * 0.55f;
                 DrawNavIcon(g, i, nr.X + 14f, nr.Y + 10f, ic, iconAnim);
@@ -2944,7 +2956,7 @@ namespace SpotifyVolumeKnob
 
                 float tx = dr.X + 46f;
                 float tw = dr.Width - 82f;
-                Color tCol = Gfx.A(sel ? Color.White : Gfx.Lerp(Color.FromArgb(255, 224, 226, 234), Color.White, hovT), a);
+                Color tCol = Gfx.A(sel ? Color.White : Color.FromArgb(255, 226, 228, 236), a);
                 Color sCol = Gfx.A(Color.FromArgb(255, 142, 146, 160), a);
                 Gfx.DrawCrispText(g, bgTitles[i], _fLabel, tCol, tx, dr.Y + 10f, _dpi);
                 using (StringFormat clip = new StringFormat(StringFormatFlags.NoWrap))
@@ -3225,7 +3237,7 @@ namespace SpotifyVolumeKnob
 
             Color textCol = selected
                 ? Color.FromArgb((int)(255 * a), 255, 255, 255)
-                : Gfx.A(Gfx.Lerp(Color.FromArgb(255, 186, 186, 196), Color.White, hovT), a);
+                : Color.FromArgb((int)(255 * a), 210, 210, 220);
             RectangleF textR = new RectangleF(cx + rad + 10f, dr.Y, dr.Right - (cx + rad + 18f), dr.Height);
             float textScale = 1f + hovSp * 0.055f - pressT * 0.05f;
             using (StringFormat lsf = LeftMiddleFormat())
@@ -3357,8 +3369,7 @@ namespace SpotifyVolumeKnob
                 float hovT = HoverT(ids[i]);
                 float hovSp = HoverSpring(ids[i]);
                 float pressT = PressT(ids[i]);
-                Color baseCol = Gfx.Lerp(Color.FromArgb(255, 166, 166, 176), Color.White, hovT);
-                Color tc = Gfx.A(Gfx.Lerp(baseCol, Color.White, selBlend), a);
+                Color tc = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 192, 192, 202), Color.White, selBlend), a);
                 RectangleF tr = new RectangleF(sr.X, sr.Y + pressT * 0.5f, sr.Width, sr.Height);
                 float textScale = 1f + hovSp * 0.11f - pressT * 0.10f;
                 using (StringFormat sf = CenterFormat())
@@ -3394,7 +3405,7 @@ namespace SpotifyVolumeKnob
                 : Gfx.Lerp(Color.FromArgb(255, 42, 42, 50), Color.FromArgb(255, 68, 68, 82), hovT);
             Color textCol = selected
                 ? Color.White
-                : Gfx.Lerp(Color.FromArgb(255, 178, 178, 188), Color.White, hovT);
+                : Color.FromArgb(255, 204, 204, 214);
 
             using (GraphicsPath p = Gfx.RoundRect(dr, 6.5f))
             using (SolidBrush fb = new SolidBrush(Gfx.A(fill, a)))
@@ -4012,8 +4023,8 @@ namespace SpotifyVolumeKnob
                 : Gfx.Lerp(Color.FromArgb(255, 36, 36, 43), Color.FromArgb(255, 56, 56, 66), hovT);
             if (flashT > 0.01f) border = Gfx.Lerp(border, _accentShown, flashT * 0.75f);
             Color textCol = modified
-                ? Gfx.Lerp(Color.FromArgb(255, 212, 212, 222), Color.White, hovT)
-                : Gfx.Lerp(Color.FromArgb(255, 118, 118, 128), Color.FromArgb(255, 215, 215, 225), hovT);
+                ? Color.FromArgb(255, 226, 226, 234)
+                : Color.FromArgb(255, 146, 146, 156);
 
             using (GraphicsPath p = Gfx.RoundRect(dr, 6.5f))
             using (SolidBrush fb = new SolidBrush(Gfx.A(fill, a)))
@@ -4099,7 +4110,7 @@ namespace SpotifyVolumeKnob
                 sf.FormatFlags |= StringFormatFlags.NoWrap;
                 sf.Alignment = showClose ? StringAlignment.Near : StringAlignment.Center;
                 sf.LineAlignment = StringAlignment.Center;
-                Color tc = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 224, 224, 232), Color.White, hovT), a);
+                Color tc = Gfx.A(Color.FromArgb(255, 236, 236, 242), a);
                 Gfx.DrawScaledText(g, text, _fChip, tc, textRect, _dpi, sf, chipTextScale);
             }
 
@@ -4163,7 +4174,7 @@ namespace SpotifyVolumeKnob
                 if (pressT > 0.01f) baseC = Gfx.Lerp(baseC, Gfx.Darken(baseC, 0.10f), pressT);
                 fill = Gfx.A(baseC, a);
                 border = Color.Transparent;
-                Color contrast = Gfx.ContrastText(baseC);
+                Color contrast = Gfx.ContrastText(_accentShown);
                 if (Gfx.ActiveFont == AppFont.Doto && contrast.R < 128) contrast = Color.Black;
                 textCol = Gfx.A(contrast, a);
             }
@@ -4179,7 +4190,7 @@ namespace SpotifyVolumeKnob
                 Color baseBorder = Gfx.Lerp(Color.FromArgb(255, 44, 44, 52), Color.FromArgb(255, 70, 70, 84), hovT);
                 if (flashT > 0.01f) baseBorder = Gfx.Lerp(baseBorder, _accentShown, flashT * 0.8f);
                 border = Gfx.A(baseBorder, a);
-                textCol = Gfx.A(Gfx.Lerp(Color.FromArgb(255, 182, 182, 192), Color.White, hovT), a);
+                textCol = Color.FromArgb((int)(255 * a), 218, 218, 226);
             }
 
             using (GraphicsPath p = Gfx.RoundRect(dr, 7f))

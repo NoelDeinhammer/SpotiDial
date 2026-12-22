@@ -607,8 +607,22 @@ namespace SpotifyVolumeKnob
             _audioMeter.SetActive(needAudio);
         }
 
+        private static bool IsPortrait(int w, int h)
+        {
+            return h > w || (w < h * 1.12f);
+        }
+
         private float UiScale(int w, int h)
         {
+            if (IsPortrait(w, h))
+            {
+                // Reference a 760x1280 portrait canvas so vertical monitors (1080x1920, 1440x2560, etc.)
+                // stay bold, readable, and properly proportioned instead of shrinking to landscape width.
+                float psx = w / 760f;
+                float psy = h / 1280f;
+                float ps = Math.Min(psx, psy);
+                return Math.Max(0.85f, Math.Min(2.2f, ps));
+            }
             float sx = w / 1280f;
             float sy = h / 720f;
             float s = Math.Min(sx, sy);
@@ -716,9 +730,17 @@ namespace SpotifyVolumeKnob
         /// <summary>Mode 2: Subtly spinning blurred album artwork sprite + scrim cached into _bgSurface (~36Hz) + 0.25ms BitBlt.</summary>
         private void BuildSpinningBackdropAssets(int w, int h, Color accent, float intensity)
         {
-            int sw = 240;
-            int sh = Math.Max(120, (int)Math.Round(sw * (h / (double)Math.Max(1, w))));
-            if (sh > 200) sh = 200;
+            int sw, sh;
+            if (h > w)
+            {
+                sh = 240;
+                sw = Math.Max(110, (int)Math.Round(sh * (w / (double)Math.Max(1, h))));
+            }
+            else
+            {
+                sw = 240;
+                sh = Math.Max(120, (int)Math.Round(sw * (h / (double)Math.Max(1, w))));
+            }
             _spinWorkW = sw;
             _spinWorkH = sh;
             _lastSpinBlitAngle = -999.0;
@@ -800,9 +822,17 @@ namespace SpotifyVolumeKnob
         /// <summary>Mode 3: Partially transparent artwork with strong lush multi-pass blur & soft atmospheric glow.</summary>
         private void BuildAtmosphericBlurBackdrop(int w, int h, Color accent, float intensity)
         {
-            int bw = 384;
-            int bh = Math.Max(160, (int)Math.Round(bw * (h / (double)Math.Max(1, w))));
-            if (bh > 320) bh = 320;
+            int bw, bh;
+            if (h > w)
+            {
+                bh = 384;
+                bw = Math.Max(160, (int)Math.Round(bh * (w / (double)Math.Max(1, h))));
+            }
+            else
+            {
+                bw = 384;
+                bh = Math.Max(160, (int)Math.Round(bw * (h / (double)Math.Max(1, w))));
+            }
 
             using (Bitmap small = new Bitmap(bw, bh, PixelFormat.Format32bppPArgb))
             {
@@ -1560,35 +1590,39 @@ namespace SpotifyVolumeKnob
 
             if (open > 0.02f)
             {
-                float topPad = (float)Math.Round(24f * s);
+                bool portrait = IsPortrait(w, h);
+                float topPad = (float)Math.Round((portrait ? 28f : 24f) * s);
                 float topH = (float)Math.Round(44f * s);
-                float dockH = (float)Math.Round(128f * s);
-                float dockBottomPad = (float)Math.Round(26f * s);
+                float sidePad = portrait
+                    ? Math.Max(26f * s, Math.Min(w * 0.065f, 76f * s))
+                    : Math.Max(36f * s, Math.Min(w * 0.07f, 110f * s));
+                float dockMaxW = Math.Min(w - sidePad * 2f, 1080f * s);
+                bool stackedDock = portrait || (dockMaxW < 700f * s);
+                float dockH = (float)Math.Round((stackedDock ? 196f : 128f) * s);
+                float dockBottomPad = (float)Math.Round((portrait ? 34f : 26f) * s);
                 float dockTop = h - dockH - dockBottomPad;
 
-                float stageTop = topPad + topH + (float)Math.Round(14f * s);
-                float stageH = Math.Max(140f, dockTop - stageTop - (float)Math.Round(12f * s));
-                float sidePad = Math.Max(36f * s, Math.Min(w * 0.07f, 110f * s));
+                float stageTop = topPad + topH + (float)Math.Round((portrait ? 20f : 14f) * s);
+                float stageH = Math.Max(140f, dockTop - stageTop - (float)Math.Round((portrait ? 18f : 12f) * s));
                 RectangleF stageRect = new RectangleF(sidePad, stageTop, w - sidePad * 2f, stageH);
 
                 switch (_stage)
                 {
                     case FullscreenStage.Cover:
-                        DrawCoverStage(g, stageRect, accent, s);
+                        DrawCoverStage(g, stageRect, accent, s, portrait);
                         break;
                     case FullscreenStage.Vinyl:
-                        DrawVinylStage(g, stageRect, accent, s);
+                        DrawVinylStage(g, stageRect, w, accent, s, portrait);
                         break;
                     case FullscreenStage.Ambient:
-                        DrawAmbientStage(g, stageRect, w, accent, s);
+                        DrawAmbientStage(g, stageRect, w, accent, s, portrait);
                         break;
                 }
 
                 DrawTopBar(g, w, topPad, topH, sidePad, accent, s);
 
-                float dockMaxW = Math.Min(w - sidePad * 2f, 1080f * s);
                 RectangleF dockRect = new RectangleF((w - dockMaxW) * 0.5f, dockTop, dockMaxW, dockH);
-                DrawBottomDock(g, dockRect, accent, s);
+                DrawBottomDock(g, dockRect, accent, s, stackedDock);
             }
 
             if (open < 0.995f)
@@ -1616,8 +1650,10 @@ namespace SpotifyVolumeKnob
                 Lang.T("fs.stage.ambient")
             };
 
-            float segW = 96f * s;
+            float exitSz = 34f * s;
+            float maxPillW = Math.Max(180f * s, w - (sidePad + exitSz + 18f * s) * 2f);
             float segPad = 4f * s;
+            float segW = Math.Min(96f * s, (maxPillW - segPad * 2f) / 3f);
             float pillH = 34f * s;
             float pillW = segW * 3f + segPad * 2f;
             RectangleF swRect = new RectangleF((w - pillW) * 0.5f, cy - pillH * 0.5f, pillW, pillH);
@@ -1655,7 +1691,6 @@ namespace SpotifyVolumeKnob
                 DrawDisplayText(g, stageNames[i], _fPill, tc, r, StringAlignment.Center, StringAlignment.Center, false);
             }
 
-            float exitSz = 34f * s;
             _exitBtnRect = new RectangleF(w - sidePad - exitSz, cy - exitSz * 0.5f, exitSz, exitSz);
 
             RectangleF exDr = Gfx.Inset(_exitBtnRect, -_exitHov * 2f * s);
@@ -1753,38 +1788,72 @@ namespace SpotifyVolumeKnob
             _heroArtDirty = false;
         }
 
-        private void DrawCoverStage(Graphics g, RectangleF stage, Color accent, float s)
+        private void DrawCoverStage(Graphics g, RectangleF stage, Color accent, float s, bool portrait)
         {
-            int artSz = (int)Math.Round(Math.Max(160f * s, Math.Min(460f * s, Math.Min(stage.Height * 0.78f, stage.Width * 0.36f))));
-            float gap = Math.Max(34f * s, Math.Min(68f * s, stage.Width * 0.055f));
-            float rightW = Math.Min(stage.Width - artSz - gap, Math.Max(340f * s, stage.Width * 0.50f));
-            float totalW = artSz + gap + rightW;
-            float startX = (float)Math.Round(stage.X + (stage.Width - totalW) * 0.5f);
-            float artY = (float)Math.Round(stage.Y + (stage.Height - artSz) * 0.5f);
-
-            EnsureHeroArtCache(artSz, TargetAccent(), s);
-            int pad = (_heroArtCache.Width - artSz) / 2;
-            g.DrawImageUnscaled(_heroArtCache, (int)startX - pad, (int)artY - pad);
-
-            RectangleF artRect = new RectangleF(startX, artY, artSz, artSz);
-            float rx = artRect.Right + gap;
-            float specH = Math.Min(142f * s, artSz * 0.37f);
-            float metaTop = artRect.Y + artSz * 0.10f;
-
             string title = _track.HasTrack ? (_track.Title ?? "Spotify") : Lang.T("status.idle");
             string artist = _track.HasTrack ? (_track.Artist ?? "") : Lang.T("fs.idle.sub");
-
             float slideX = (1f - Gfx.EaseOutCubic(_trackSlideT)) * 18f * s * _trackDir;
 
-            RectangleF titleR = new RectangleF(rx + slideX, metaTop, rightW, artSz * 0.36f);
-            float titleH = DrawWrappedHeroTitle(g, title, _fTitleLg, Color.FromArgb(252, 248, 250, 254), titleR, StringAlignment.Near, 2);
+            if (portrait)
+            {
+                // Portrait vertical editorial stack: bold centered artwork -> centered Title/Artist -> full-width Spectrum
+                int artSz = (int)Math.Round(Math.Max(210f * s, Math.Min(stage.Width * 0.80f, stage.Height * 0.45f)));
+                float metaGap = 32f * s;
+                float textW = stage.Width * 0.94f;
+                float estTitleH = 98f * s;
+                float artistH = 34f * s;
+                float specGap = 28f * s;
+                float specH = Math.Max(82f * s, Math.Min(138f * s, stage.Height - artSz - metaGap - estTitleH - artistH - specGap - 24f * s));
+                float totalH = artSz + metaGap + estTitleH + 10f * s + artistH + specGap + specH;
+                float artY = (float)Math.Round(stage.Y + Math.Max(0f, (stage.Height - totalH) * 0.46f));
+                float artX = (float)Math.Round(stage.X + (stage.Width - artSz) * 0.5f);
 
-            float artistY = metaTop + titleH + 8f * s;
-            RectangleF artistR = new RectangleF(rx + slideX, artistY, rightW, 34f * s);
+                EnsureHeroArtCache(artSz, TargetAccent(), s);
+                int pPad = (_heroArtCache.Width - artSz) / 2;
+                g.DrawImageUnscaled(_heroArtCache, (int)artX - pPad, (int)artY - pPad);
+
+                float tx = stage.X + (stage.Width - textW) * 0.5f;
+                float metaTop = artY + artSz + metaGap;
+                RectangleF titleR = new RectangleF(tx + slideX, metaTop, textW, 118f * s);
+                float titleH = DrawWrappedHeroTitle(g, title, _fTitleLg, Color.FromArgb(252, 248, 250, 254), titleR, StringAlignment.Center, 2);
+
+                float artistY = metaTop + titleH + 10f * s;
+                RectangleF artistR = new RectangleF(tx + slideX, artistY, textW, artistH);
+                DrawDisplayText(g, artist, _fArtist, Color.FromArgb(196, 206, 212, 226),
+                    artistR, StringAlignment.Center, StringAlignment.Near, true);
+
+                float specW = stage.Width * 0.90f;
+                float specX = stage.X + (stage.Width - specW) * 0.5f;
+                float specY = Math.Min(stage.Bottom - specH, artistY + artistH + specGap);
+                DrawStudioSpectrum(g, new RectangleF(specX, specY, specW, specH), accent, s);
+                return;
+            }
+
+            int lArtSz = (int)Math.Round(Math.Max(160f * s, Math.Min(460f * s, Math.Min(stage.Height * 0.78f, stage.Width * 0.36f))));
+            float gap = Math.Max(34f * s, Math.Min(68f * s, stage.Width * 0.055f));
+            float rightW = Math.Min(stage.Width - lArtSz - gap, Math.Max(340f * s, stage.Width * 0.50f));
+            float totalW = lArtSz + gap + rightW;
+            float startX = (float)Math.Round(stage.X + (stage.Width - totalW) * 0.5f);
+            float lArtY = (float)Math.Round(stage.Y + (stage.Height - lArtSz) * 0.5f);
+
+            EnsureHeroArtCache(lArtSz, TargetAccent(), s);
+            int pad = (_heroArtCache.Width - lArtSz) / 2;
+            g.DrawImageUnscaled(_heroArtCache, (int)startX - pad, (int)lArtY - pad);
+
+            RectangleF artRect = new RectangleF(startX, lArtY, lArtSz, lArtSz);
+            float rx = artRect.Right + gap;
+            float lSpecH = Math.Min(142f * s, lArtSz * 0.37f);
+            float lMetaTop = artRect.Y + lArtSz * 0.10f;
+
+            RectangleF lTitleR = new RectangleF(rx + slideX, lMetaTop, rightW, lArtSz * 0.36f);
+            float lTitleH = DrawWrappedHeroTitle(g, title, _fTitleLg, Color.FromArgb(252, 248, 250, 254), lTitleR, StringAlignment.Near, 2);
+
+            float lArtistY = lMetaTop + lTitleH + 8f * s;
+            RectangleF lArtistR = new RectangleF(rx + slideX, lArtistY, rightW, 34f * s);
             DrawDisplayText(g, artist, _fArtist, Color.FromArgb(196, 206, 212, 226),
-                artistR, StringAlignment.Near, StringAlignment.Near, true);
+                lArtistR, StringAlignment.Near, StringAlignment.Near, true);
 
-            RectangleF specRect = new RectangleF(rx, artRect.Bottom - specH, rightW, specH);
+            RectangleF specRect = new RectangleF(rx, artRect.Bottom - lSpecH, rightW, lSpecH);
             DrawStudioSpectrum(g, specRect, accent, s);
         }
 
@@ -1944,8 +2013,69 @@ namespace SpotifyVolumeKnob
             }
         }
 
-        private void DrawVinylStage(Graphics g, RectangleF stage, Color accent, float s)
+        private void DrawVinylStage(Graphics g, RectangleF stage, int fullW, Color accent, float s, bool portrait)
         {
+            string title = _track.HasTrack ? (_track.Title ?? "Spotify") : Lang.T("status.idle");
+            string artist = _track.HasTrack ? (_track.Artist ?? "") : Lang.T("fs.idle.sub");
+            float slideX = (1f - Gfx.EaseOutCubic(_trackSlideT)) * 16f * s * _trackDir;
+
+            if (portrait)
+            {
+                // Portrait vertical Hi-Fi Turntable: big optically centered platter + tonearm -> centered Title/Artist
+                int pDiam = (int)Math.Round(Math.Max(230f * s, Math.Min(stage.Width * 0.70f, stage.Height * 0.50f)));
+                float pArmExtra = pDiam * 0.16f;
+                float textGap = 40f * s;
+                float textBlockH = 140f * s;
+                float totalH = pDiam + textGap + textBlockH;
+                float topY = (float)Math.Round(stage.Y + Math.Max(0f, (stage.Height - totalH) * 0.45f));
+
+                // Center the vinyl platter spindle dead-center on screen (let tonearm extend gracefully into right margin)
+                float pcx = (float)Math.Round(stage.X + stage.Width * 0.5f);
+                float pcy = (float)Math.Round(topY + pDiam * 0.5f);
+                float pr = pDiam * 0.5f;
+
+                EnsureVinylCaches(pDiam, s, TargetAccent());
+
+                if (_vinylSwapT < 1f)
+                {
+                    float t = _vinylSwapT;
+                    float travel = Math.Max(pDiam * 1.45f, fullW * 0.85f);
+                    GraphicsState vClip = g.Save();
+                    g.SetClip(new RectangleF(0f, stage.Y - 32f * s, fullW, stage.Height + 64f * s));
+                    if (t < 0.52f)
+                    {
+                        float outP = Gfx.EaseInCubic(Gfx.Clamp01((t - 0.05f) / 0.44f));
+                        float outX = pcx + _vinylSwapDir * outP * travel;
+                        float outY = pcy - (float)Math.Sin(outP * Math.PI) * 28f * s;
+                        if (outP < 0.99f)
+                            DrawCachedVinylAt(g, outX, outY, pr, _vinylOutAngle, _vinylOutLabel, _vinylOutAccent);
+                    }
+                    if (t > 0.28f)
+                    {
+                        float inP = Gfx.EaseOutCubic(Gfx.Clamp01((t - 0.28f) / 0.62f));
+                        float inX = pcx - _vinylSwapDir * (1f - inP) * travel;
+                        float inY = pcy - (float)Math.Sin((1f - inP) * Math.PI) * 20f * s;
+                        DrawCachedVinylAt(g, inX, inY, pr, _vinylAngle, _vinylLabelCache, accent);
+                    }
+                    g.Restore(vClip);
+                }
+                else
+                {
+                    DrawCachedVinylAt(g, pcx, pcy, pr, _vinylAngle, _vinylLabelCache, accent);
+                }
+
+                DrawTonearm(g, pcx, pcy, pr, s);
+
+                float pTextW = stage.Width * 0.94f;
+                float ptx = stage.X + (stage.Width - pTextW) * 0.5f;
+                float pty = pcy + pr + textGap;
+                float pTitleH = DrawWrappedHeroTitle(g, title, _fTitleLg, Color.FromArgb(252, 248, 250, 254),
+                    new RectangleF(ptx + slideX, pty, pTextW, 124f * s), StringAlignment.Center, 2);
+                DrawDisplayText(g, artist, _fArtist, Color.FromArgb(196, 206, 212, 226),
+                    new RectangleF(ptx + slideX, pty + 10f * s + pTitleH, pTextW, 34f * s), StringAlignment.Center, StringAlignment.Near, true);
+                return;
+            }
+
             int platterDiam = (int)Math.Round(Math.Max(200f * s, Math.Min(520f * s, Math.Min(stage.Height * 0.86f, stage.Width * 0.42f))));
             float armExtra = platterDiam * 0.16f;
             float gap = Math.Max(40f * s, stage.Width * 0.055f);
@@ -1991,10 +2121,6 @@ namespace SpotifyVolumeKnob
 
             // Clean minimal editorial Title + Artist ONLY (no RPM/Stereo text, no decorative lines)
             float tx = leftX + platterDiam + armExtra + gap;
-            string title = _track.HasTrack ? (_track.Title ?? "Spotify") : Lang.T("status.idle");
-            string artist = _track.HasTrack ? (_track.Artist ?? "") : Lang.T("fs.idle.sub");
-
-            float slideX = (1f - Gfx.EaseOutCubic(_trackSlideT)) * 16f * s * _trackDir;
             float blockH = 120f * s;
             float ty = stage.Y + (stage.Height - blockH) * 0.5f;
 
@@ -2051,8 +2177,8 @@ namespace SpotifyVolumeKnob
 
         private void DrawTonearm(Graphics g, float cx, float cy, float r, float s)
         {
-            float px = cx + r * 0.96f;
-            float py = cy - r * 0.72f;
+            float px = cx + r * 1.04f;
+            float py = cy - r * 0.74f;
             float pivotR = r * 0.105f;
 
             using (SolidBrush pSh = new SolidBrush(Color.FromArgb(110, 0, 0, 0)))
@@ -2116,11 +2242,11 @@ namespace SpotifyVolumeKnob
 
         #region Stage 3: Ambient Desk-Lounge Clock + 240-Point Silk Waveform
 
-        private void EnsureAmbientCardCache(Graphics measureG, float maxStageW, Color accent, float s)
+        private void EnsureAmbientCardCache(Graphics measureG, float maxStageW, Color accent, float s, bool portrait)
         {
             string title = _track.HasTrack ? (_track.Title ?? "Spotify") : Lang.T("status.idle");
             string artist = _track.HasTrack ? (_track.Artist ?? "") : Lang.T("fs.idle.sub");
-            string key = title + "|" + artist + "|" + _fontsForFamily.ToString();
+            string key = title + "|" + artist + "|" + _fontsForFamily.ToString() + "|" + ((int)Math.Round(maxStageW)).ToString() + "|" + (portrait ? "P" : "L");
 
             if (!_ambientCardDirty && _ambientCardCache != null &&
                 Math.Abs(_ambientCardScale - s) < 0.01f &&
@@ -2130,9 +2256,10 @@ namespace SpotifyVolumeKnob
 
             if (_ambientCardCache != null) _ambientCardCache.Dispose();
 
-            float thumbSz = 68f * s;
+            float thumbSz = (portrait ? 74f : 68f) * s;
             float pad = 12f * s;
-            float textMaxW = Math.Min(maxStageW * 0.56f, 520f * s);
+            float maxCardInner = maxStageW - thumbSz - pad * 2f - 30f * s;
+            float textMaxW = Math.Max(140f * s, Math.Min(maxCardInner, Math.Min(maxStageW * (portrait ? 0.72f : 0.56f), 520f * s)));
             float titleW = Math.Min(textMaxW, MeasureDisplayWidth(measureG, title, _fArtist));
             float artW = Math.Min(textMaxW, MeasureDisplayWidth(measureG, artist, _fArtistSm));
             float innerTextW = Math.Max(150f * s, Math.Min(textMaxW, Math.Max(titleW, artW) + 8f * s));
@@ -2181,9 +2308,11 @@ namespace SpotifyVolumeKnob
             _ambientCardDirty = false;
         }
 
-        private void DrawAmbientStage(Graphics g, RectangleF stage, int fullW, Color accent, float s)
+        private void DrawAmbientStage(Graphics g, RectangleF stage, int fullW, Color accent, float s, bool portrait)
         {
-            float waveH = Math.Min(170f * s, stage.Height * 0.38f);
+            float waveH = portrait
+                ? Math.Min(250f * s, stage.Height * 0.30f)
+                : Math.Min(170f * s, stage.Height * 0.38f);
             RectangleF waveRect = new RectangleF(0f, stage.Bottom - waveH, fullW, waveH);
             DrawAmbientSilkWave(g, waveRect, accent, s);
 
@@ -2192,23 +2321,27 @@ namespace SpotifyVolumeKnob
             CultureInfo ci = new CultureInfo(Lang.Current == "de" ? "de-DE" : "en-US");
             string dateTxt = now.ToString(Lang.Current == "de" ? "dddd, d. MMMM" : "dddd, MMMM d", ci);
 
-            float upperH = stage.Height - waveH * 0.72f;
-            float blockH = 278f * s;
-            float topY = stage.Y + Math.Max(0f, (upperH - blockH) * 0.42f);
+            float upperH = stage.Height - waveH * (portrait ? 0.88f : 0.72f);
+            float blockH = (portrait ? 310f : 278f) * s;
+            float topY = stage.Y + Math.Max(0f, (upperH - blockH) * (portrait ? 0.54f : 0.42f));
 
             RectangleF clockR = new RectangleF(stage.X, topY, stage.Width, 146f * s);
-            DrawDisplayText(g, clockTxt, _fClock, Color.FromArgb(248, 248, 250, 254),
+            DrawDisplayText(g, clockTxt, _fClock, Color.FromArgb(115, 0, 0, 0),
+                new RectangleF(clockR.X, clockR.Y + 3f * s, clockR.Width, clockR.Height), StringAlignment.Center, StringAlignment.Center, false);
+            DrawDisplayText(g, clockTxt, _fClock, Color.FromArgb(250, 248, 250, 254),
                 clockR, StringAlignment.Center, StringAlignment.Center, false);
 
-            RectangleF dateR = new RectangleF(stage.X, clockR.Bottom - 8f * s, stage.Width, 30f * s);
-            DrawDisplayText(g, dateTxt, _fDate, Color.FromArgb(168, 192, 198, 214),
+            RectangleF dateR = new RectangleF(stage.X, clockR.Bottom - 6f * s, stage.Width, 32f * s);
+            DrawDisplayText(g, dateTxt, _fDate, Color.FromArgb(135, 0, 0, 0),
+                new RectangleF(dateR.X, dateR.Y + 2f * s, dateR.Width, dateR.Height), StringAlignment.Center, StringAlignment.Center, false);
+            DrawDisplayText(g, dateTxt, _fDate, Color.FromArgb(230, 236, 240, 248),
                 dateR, StringAlignment.Center, StringAlignment.Center, false);
 
-            EnsureAmbientCardCache(g, stage.Width, TargetAccent(), s);
+            EnsureAmbientCardCache(g, stage.Width, TargetAccent(), s, portrait);
             if (_ambientCardCache != null)
             {
                 int cx = (int)Math.Round(stage.X + (stage.Width - _ambientCardCache.Width) * 0.5f);
-                int cy = (int)Math.Round(dateR.Bottom + 24f * s);
+                int cy = (int)Math.Round(dateR.Bottom + (portrait ? 34f : 24f) * s);
                 g.DrawImageUnscaled(_ambientCardCache, cx, cy);
             }
         }
@@ -2338,7 +2471,7 @@ namespace SpotifyVolumeKnob
 
         #region Bottom Interactive Control Dock (Seek Bar + Transport + Live Volume)
 
-        private void DrawBottomDock(Graphics g, RectangleF dock, Color accent, float s)
+        private void DrawBottomDock(Graphics g, RectangleF dock, Color accent, float s, bool stacked)
         {
             float barRowY = dock.Y + 14f * s;
             float timeW = 54f * s;
@@ -2421,29 +2554,35 @@ namespace SpotifyVolumeKnob
                 }
             }
 
-            float ctrlY = dock.Y + 76f * s;
+            float ctrlY = dock.Y + (stacked ? 82f : 76f) * s;
 
-            if (_stage != FullscreenStage.Ambient)
+            if (!stacked && _stage != FullscreenStage.Ambient)
             {
                 string clockStr = DateTime.Now.ToString("HH:mm");
                 DrawDisplayText(g, clockStr, _fVol, Color.FromArgb(140, 186, 192, 208),
                     new RectangleF(dock.X + 4f * s, ctrlY - 14f * s, 90f * s, 28f * s), StringAlignment.Near, StringAlignment.Center, false);
             }
 
-            float pSz = 56f * s;
-            float sSz = 42f * s;
-            float eSz = 36f * s;
-            float gGap = 14f * s;
-            float eGap = 16f * s;
-            float totalCtrlW = eSz + eGap + sSz + gGap + pSz + gGap + sSz + eGap + eSz + eGap + eSz;
-            float cx0 = dock.X + (dock.Width - totalCtrlW) * 0.5f;
+            float pSz = (stacked ? 60f : 56f) * s;
+            float sSz = (stacked ? 44f : 42f) * s;
+            float eSz = (stacked ? 38f : 36f) * s;
+            float gGap = (stacked ? 16f : 14f) * s;
+            float eGap = (stacked ? 18f : 16f) * s;
+            // Anchor the primary Play/Pause button dead-center so it aligns vertically with Cover, Vinyl spindle, Clock, and Top Switcher
+            float midX = dock.X + dock.Width * 0.5f;
+            float playX = midX - pSz * 0.5f;
+            float prevX = playX - gGap - sSz;
+            float shufX = prevX - eGap - eSz;
+            float nextX = midX + pSz * 0.5f + gGap;
+            float repX = nextX + sSz + eGap;
+            float likeX = repX + eSz + eGap;
 
-            _ctrlRects[3] = new RectangleF(cx0, ctrlY - eSz * 0.5f, eSz, eSz); cx0 += eSz + eGap;
-            _ctrlRects[0] = new RectangleF(cx0, ctrlY - sSz * 0.5f, sSz, sSz); cx0 += sSz + gGap;
-            _ctrlRects[1] = new RectangleF(cx0, ctrlY - pSz * 0.5f, pSz, pSz); cx0 += pSz + gGap;
-            _ctrlRects[2] = new RectangleF(cx0, ctrlY - sSz * 0.5f, sSz, sSz); cx0 += sSz + eGap;
-            _ctrlRects[4] = new RectangleF(cx0, ctrlY - eSz * 0.5f, eSz, eSz); cx0 += eSz + eGap;
-            _ctrlRects[5] = new RectangleF(cx0, ctrlY - eSz * 0.5f, eSz, eSz);
+            _ctrlRects[3] = new RectangleF(shufX, ctrlY - eSz * 0.5f, eSz, eSz);
+            _ctrlRects[0] = new RectangleF(prevX, ctrlY - sSz * 0.5f, sSz, sSz);
+            _ctrlRects[1] = new RectangleF(playX, ctrlY - pSz * 0.5f, pSz, pSz);
+            _ctrlRects[2] = new RectangleF(nextX, ctrlY - sSz * 0.5f, sSz, sSz);
+            _ctrlRects[4] = new RectangleF(repX, ctrlY - eSz * 0.5f, eSz, eSz);
+            _ctrlRects[5] = new RectangleF(likeX, ctrlY - eSz * 0.5f, eSz, eSz);
 
             bool playing = _track.HasTrack && _track.IsPlaying;
             DrawTransportButton(g, 3, _ctrlRects[3], false, accent, s, playing);
@@ -2453,18 +2592,32 @@ namespace SpotifyVolumeKnob
             DrawTransportButton(g, 4, _ctrlRects[4], false, accent, s, playing);
             DrawTransportButton(g, 5, _ctrlRects[5], false, accent, s, playing);
 
-            float volPctW = 46f * s;
-            float volSliderW = Math.Min(148f * s, dock.Width * 0.19f);
+            float volRowY = stacked ? (dock.Y + 152f * s) : ctrlY;
+            float volPctW = 48f * s;
             float muteSz = 32f * s;
-            float rightEnd = dock.Right - 4f * s;
-            float pctX = rightEnd - volPctW;
-            float sliderX = pctX - 10f * s - volSliderW;
-            float muteX = sliderX - 10f * s - muteSz;
+            float volSliderW;
+            float muteX, sliderX, pctX;
+            if (stacked)
+            {
+                volSliderW = Math.Max(140f * s, Math.Min(320f * s, dock.Width * 0.56f));
+                float volTotalW = muteSz + 12f * s + volSliderW + 12f * s + volPctW;
+                muteX = dock.X + (dock.Width - volTotalW) * 0.5f;
+                sliderX = muteX + muteSz + 12f * s;
+                pctX = sliderX + volSliderW + 12f * s;
+            }
+            else
+            {
+                volSliderW = Math.Min(148f * s, dock.Width * 0.19f);
+                float rightEnd = dock.Right - 4f * s;
+                pctX = rightEnd - volPctW;
+                sliderX = pctX - 10f * s - volSliderW;
+                muteX = sliderX - 10f * s - muteSz;
+            }
 
-            _muteBtnRect = new RectangleF(muteX, ctrlY - muteSz * 0.5f, muteSz, muteSz);
+            _muteBtnRect = new RectangleF(muteX, volRowY - muteSz * 0.5f, muteSz, muteSz);
             float vBarH = (5f + _volHov * 2.5f) * s;
-            _volTrackRect = new RectangleF(sliderX, ctrlY - vBarH * 0.5f, volSliderW, vBarH);
-            _volHitRect = new RectangleF(sliderX - 6f * s, ctrlY - 15f * s, volSliderW + 12f * s, 30f * s);
+            _volTrackRect = new RectangleF(sliderX, volRowY - vBarH * 0.5f, volSliderW, vBarH);
+            _volHitRect = new RectangleF(sliderX - 6f * s, volRowY - 15f * s, volSliderW + 12f * s, 30f * s);
 
             if (_muteHov > 0.02f)
             {
@@ -2474,7 +2627,7 @@ namespace SpotifyVolumeKnob
             Color spkCol = _muted
                 ? Color.FromArgb(235, 240, 102, 112)
                 : Gfx.Lerp(Color.FromArgb(255, 198, 204, 218), Color.White, _muteHov);
-            DrawSpeakerIcon(g, _muteBtnRect.X + _muteBtnRect.Width * 0.5f, ctrlY, s, spkCol, _muted, _dispVol);
+            DrawSpeakerIcon(g, _muteBtnRect.X + _muteBtnRect.Width * 0.5f, volRowY, s, spkCol, _muted, _dispVol);
 
             using (GraphicsPath vp = Gfx.RoundRect(_volTrackRect, vBarH * 0.5f))
             using (SolidBrush vb = new SolidBrush(Color.FromArgb(46, 255, 255, 255)))
@@ -2493,11 +2646,11 @@ namespace SpotifyVolumeKnob
             float vThumbR = (4.5f + _volHov * 2.8f) * s;
             float vkx = sliderX + vFillW;
             using (SolidBrush vkb = new SolidBrush(Color.FromArgb(252, 250, 252, 255)))
-                g.FillEllipse(vkb, vkx - vThumbR, ctrlY - vThumbR, vThumbR * 2f, vThumbR * 2f);
+                g.FillEllipse(vkb, vkx - vThumbR, volRowY - vThumbR, vThumbR * 2f, vThumbR * 2f);
 
             string volTxt = !_volFound ? "--" : (_muted ? Lang.T("osd.muted") : (((int)Math.Round(_dispVol * 100f)).ToString() + "%"));
             Color volTxtCol = _muted ? Color.FromArgb(228, 240, 114, 122) : Color.FromArgb(225, 232, 236, 244);
-            DrawDisplayText(g, volTxt, _fVol, volTxtCol, new RectangleF(pctX, ctrlY - 14f * s, volPctW, 28f * s), StringAlignment.Far, StringAlignment.Center, false);
+            DrawDisplayText(g, volTxt, _fVol, volTxtCol, new RectangleF(pctX, volRowY - 14f * s, volPctW, 28f * s), StringAlignment.Far, StringAlignment.Center, false);
         }
 
         private void DrawTransportButton(Graphics g, int which, RectangleF r, bool primary, Color accent, float s, bool playing)

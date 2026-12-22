@@ -1862,10 +1862,17 @@ namespace SpotifyVolumeKnob
                 }
             }
 
+            if (_actionText != null && now >= _mediaOverlayUntilMs)
+            {
+                _actionText = null;
+                _icon = OsdIcon.Volume;
+            }
+
             RenderLayered();
 
             bool transitioning =
                 _state != AnimState.Visible || _moveMode || _hovered || microActive || _backdrop.IsFading ||
+                _actionText != null || (_icon != OsdIcon.Volume && now < _mediaOverlayUntilMs) ||
                 _trackTransT < 1f || _coverTransT < 1f || _iconT < 1f || _vinylSwapT < 1f ||
                 _cassSwapT < 1f || _flapTrackT < 1f || _flapCoverT < 1f || anyFlapVolFlipping ||
                 _hifiBootT < 1f || _hifiWipeT < 1f ||
@@ -2803,7 +2810,8 @@ namespace SpotifyVolumeKnob
                 return doneRect.X - 8f;
             }
 
-            string valueText = (_actionText != null) ? _actionText
+            bool showAction = (_actionText != null && _clock.Elapsed.TotalMilliseconds < _mediaOverlayUntilMs);
+            string valueText = showAction ? _actionText
                              : (!_found ? "--"
                              : (_muted ? Lang.T("osd.muted") : ((int)Math.Round(_displayVolume * 100f)).ToString() + "%"));
             float popMag = Gfx.Clamp01(Math.Abs(_volPop) * 6f);
