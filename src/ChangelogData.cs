@@ -290,6 +290,20 @@ namespace SpotifyVolumeKnob
             Version curVer = AppUpdater.CurrentVersion;
             List<ChangelogEntry> list = new List<ChangelogEntry>();
 
+            Add(list, "v3.4.0", "2026-12-22",
+                de ? "Audial Rebrand & dynamisches neues Logo" : "Audial Rebrand & Dynamic New Logo",
+                de ? new string[]
+                {
+                    "Neuer Name: SpotiDial heißt jetzt Audial (UI, Tray-Menü, Fullscreen & Auto-Updater auf SplxtSmly/Audial)",
+                    "Neues dynamisches Audial-Logo mit zulaufendem Lautstärkebogen und Drehregler-Kern",
+                    "Live-Farbsync im Tray-Icon & in der Sidebar: Das Logo färbt sich automatisch mit deiner Akzentfarbe oder dem aktuellen Song-Cover"
+                } : new string[]
+                {
+                    "New identity: SpotiDial is now Audial across the app, tray menu, Fullscreen, and GitHub auto-updater (SplxtSmly/Audial)",
+                    "New Audial C1 vector logo featuring a tapered volume sweep arc and precision dial core",
+                    "Dynamic tray icon & sidebar branding that automatically recolors with your chosen accent color or live album cover color"
+                }, curVer);
+
             Add(list, "v3.3.1", "2026-12-22",
                 de ? "Hochkant-Fullscreen, ruhiger Hover-Text & Skip-Text-Fix" : "Portrait Fullscreen, Flicker-Free Hover Text & Skip Fix",
                 de ? new string[]
