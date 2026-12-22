@@ -1,33 +1,124 @@
-# SpotiDial
+<div align="center">
+  <img src="docs/logo.png" width="112" alt="Audial Logo" />
+  <h1>Audial</h1>
+  <p>Dedicated Spotify volume control, live desktop overlays, and Fullscreen Studio for Windows.</p>
+  <p>
+    <a href="https://github.com/SplxtSmly/Audial/releases/latest"><strong>Download Latest Release</strong></a>
+    &nbsp;|&nbsp;
+    <a href="#previews">Previews</a>
+    &nbsp;|&nbsp;
+    <a href="#features">Features</a>
+    &nbsp;|&nbsp;
+    <a href="#shortcuts">Shortcuts</a>
+    &nbsp;|&nbsp;
+    <a href="#build-from-source">Build</a>
+  </p>
+</div>
 
-> Previously **Spotify Volume Knob** — a lightweight, portable Windows system-tray utility that lets you hold a hotkey (default `Ctrl`) and turn your keyboard volume knob or scroll wheel to control **only Spotify's audio**.
+---
 
 ## Highlights
-- **Per-app Spotify volume control** via Core Audio (`ISimpleAudioVolume`) — never touches system volume or other apps.
-- **Customizable keyboard & mouse combos** — hold `Ctrl` + knob/scroll/presets (`1–4`), plus mouse combos (e.g., Middle + Left/Right = Previous/Next, Middle + X1/X2 = Play/Pause) with a non-blocking FIFO replay queue.
-- **6 distinct overlay layouts** (`Cover`, `Compact`, `Dial`, `Vinyl`, `EQ`, `Wave`) with live album art & dynamic cover color extraction via local Windows SMTC (zero web requests).
-- **Taskbar-free tray flyout** with real-time translucent smoked glass that updates live while dragging.
-- **120 FPS animations** powered by a high-resolution Windows waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) with 0% CPU when idle.
-- **Stream & recording visible** — stays at `WDA_NONE` so Discord screen share, OBS Display Capture, and screenshots capture the overlay cleanly (only excludes itself transiently during backdrop captures).
-- **Auto-updates via GitHub Releases** — checks on startup and every hour against GitHub Releases (with `version.json` fallback), verifies PE header/version/SHA-256, and swaps the executable atomically via a one-click sidebar button or tray menu item.
-- **Low memory footprint** — transient DIB strip capture (no retained 27 MB LOH arrays) and automatic idle trimming (~1–2 MB active Working Set when idle).
-- **Portable & zero dependencies** — pure C# compiled with the built-in .NET Framework 4.x `csc.exe`. Bilingual (`Deutsch` / `English`).
 
-## Requirements
-- Windows 10 / 11
-- .NET Framework 4.x (preinstalled on Windows)
-- To build: only PowerShell + built-in `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
+- **Per-App Spotify Volume Control** (keyboard knob or mouse scroll, without touching system volume)
+- **8 Live Desktop Overlays** (Vinyl, Audio-Reactive Wave, Cover, Compact, Dial, EQ, Split-Flap, Hi-Fi)
+- **Fullscreen Studio Mode** (Cover, Vinyl & Ambient stages with blurred artwork backdrops)
+- **4 Built-In Switchable Fonts** (Space Grotesk, Doto, Oxanium, Unbounded)
+- **Dynamic Album Cover Color Sync** (live overlay, UI & system tray icon tinting)
+- **Interactive & Click-Through Modes** (drag-to-seek, drag volume, Shuffle, Smart Shuffle, Repeat, Like)
+- **Stream & Recording Visible** (shows up cleanly in OBS and Discord streams)
+- **Single Portable `.exe`** (no installer, zero dependencies, built-in GitHub auto-updater)
 
-## Build
+---
+
+## Previews
+
+### Overlays (Vinyl & Audio-Reactive Wave)
+<p align="center">
+  <img src="docs/preview-overlays.png" alt="Audial Vinyl and Wave Overlays" width="100%" />
+</p>
+
+### Fullscreen Studio
+<p align="center">
+  <img src="docs/preview-fullscreen.png" alt="Audial Fullscreen Studio" width="100%" />
+</p>
+
+### Settings Interface
+<p align="center">
+  <img src="docs/preview-settings.png" alt="Audial Settings UI" width="92%" />
+</p>
+
+### 4 Switchable Fonts
+<p align="center">
+  <img src="docs/preview-fonts.png" alt="Audial Built-In Fonts" width="100%" />
+</p>
+
+---
+
+## Features
+
+### Audio & Controls
+- **Isolated Spotify Volume**: Adjusts only Spotify's Windows Core Audio session while keeping games, Discord, and system audio untouched.
+- **Smooth Volume Transitions**: Eased volume ramps when jumping between presets or scrolling fast, with configurable step size.
+- **Auto-Pause at 0%**: Optional setting that pauses Spotify when volume hits 0% and resumes playback when turned back up.
+- **Live Two-Way Spotify Sync**: Toggle Play/Pause, Next/Previous, Shuffle, Smart Shuffle, Repeat, and Liked Songs directly from the overlay or Fullscreen Studio without stealing window focus.
+
+### Overlays & Personalization
+- **8 Layouts**: Cover, Compact, Dial, Vinyl (with animated skip swap & tonearm), Audio-Reactive EQ, Audio-Reactive Wave, Split-Flap Display, and Hi-Fi Receiver.
+- **Background Modes**: Live blurred Glass, accent-tinted Glass, or completely Transparent with adjustable opacity.
+- **Always-On & Click-Through**: Keep the overlay pinned on screen with optional full click-through or interactive controls-only mode.
+- **Dynamic Branding**: Choose any accent color or sync automatically to the current song's album cover. The system tray icon updates live to match.
+- **4 Embedded Fonts**: Switch instantly between Space Grotesk, Doto, Oxanium, and Unbounded in `Settings > Style`.
+- **Scrolling Track Titles**: Long song names scroll smoothly instead of cutting off.
+
+### Fullscreen Studio
+- **3 Visual Stages**: Cover hero, spinning Vinyl record, and Ambient waveform stage.
+- **3 Artwork Backdrops**: Full Album Artwork, subtly Spinning Cover, or Atmospheric Blur with adjustable intensity.
+- **Responsive Layout**: Automatically adapts to both widescreen (16:9 / ultrawide) and portrait (9:16) monitors.
+- **Quick Settings**: Right-click the overlay or press `F11` (configurable) to jump in and switch stages or backdrops on the fly.
+
+### Lightweight & Portable
+- **Zero External Dependencies**: Pure C# (.NET Framework 4.x), single portable executable with shared global config in `%AppData%\SpotiDial\settings.ini`.
+- **Built-In Auto-Updater**: Checks GitHub Releases on startup and hourly, verifies SHA-256 checksums, and displays a built-in What's New & Changelog tab.
+- **Languages**: English and German (`EN` / `DE`).
+
+---
+
+## Shortcuts
+
+All shortcuts can be customized in `Settings > Shortcuts`.
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl` + Volume Knob / Scroll | Spotify volume up / down |
+| `Ctrl` + Volume Knob Press | Play / Pause |
+| `Ctrl` + `Left` / `Right` | Previous / Next track |
+| `Ctrl` + `1` / `2` / `3` / `4` | Jump to 25% / 50% / 75% / 100% (or custom presets) |
+| `Middle Mouse` + `Left` / `Right` | Previous / Next track |
+| `Middle Mouse` + Side Buttons | Play / Pause |
+| `F11` | Toggle Fullscreen Studio |
+
+---
+
+## Download & Usage
+
+1. Download `SpotifyVolumeKnob.exe` (or `SpotifyVolumeKnob-Portable.zip`) from the [Latest Release](https://github.com/SplxtSmly/Audial/releases/latest).
+2. Run the `.exe` anywhere. Audial starts directly in your Windows system tray.
+3. Left-click or right-click the tray icon to open Settings or quick actions.
+
+> **Note:** Because the binary is not code-signed, Windows SmartScreen may show a prompt on first launch. Click **More info** -> **Run anyway**.
+
+### Requirements
+- Windows 10 or Windows 11 (64-bit)
+- Spotify Desktop app
+
+---
+
+## Build from Source
+
+No Visual Studio or NuGet packages required. Uses the built-in Windows `.NET Framework 4.x` C# compiler:
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
+.\build.ps1
 ```
-Produces:
-- `SpotifyVolumeKnob.exe`
-- `SpotifyVolumeKnob-Portable.zip` (`SpotifyVolumeKnob.exe` + `README.txt`)
 
-## Downloads & Releases
-Prebuilt portable binaries (including archived older builds from `v2.2.0` onward) are published on the [Releases](../../releases) page.
-
-## Workflow
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch, pull request, testing, and release workflow used for this repository.
+This compiles `SpotifyVolumeKnob.exe` (with embedded fonts and multi-resolution icon) and packages `SpotifyVolumeKnob-Portable.zip`.

@@ -51,8 +51,8 @@ namespace SpotifyVolumeKnob
 
         static Lang()
         {
-            Add("app.title", "Spotify Volume Knob", "Spotify Volume Knob");
-            Add("app.short", "Volume Knob", "Volume Knob");
+            Add("app.title", "Audial", "Audial");
+            Add("app.short", "Audial", "Audial");
             Version ver = AppUpdater.CurrentVersion;
             string shortVer = (ver.Build > 0) ? ("v" + ver.Major + "." + ver.Minor + "." + ver.Build) : ("v" + ver.Major + "." + ver.Minor);
             Add("tag.version", shortVer, shortVer);
@@ -239,7 +239,7 @@ namespace SpotifyVolumeKnob
             Add("tray.osd", "Show volume overlay", "Lautstärke-Overlay anzeigen");
             Add("tray.startup", "Start with Windows", "Mit Windows starten");
             Add("tray.exit", "Exit", "Beenden");
-            Add("tray.tooltip", "Spotify Volume Knob – hold {0}", "Spotify Volume Knob – halte {0}");
+            Add("tray.tooltip", "Audial - hold {0}", "Audial - halte {0}");
             Add("balloon", "Hold {0} + turn your volume knob. Double-click the tray icon for settings.",
                            "Halte {0} und dreh am Lautstärkerad. Doppelklick aufs Tray-Symbol öffnet die Einstellungen.");
 
@@ -266,9 +266,9 @@ namespace SpotifyVolumeKnob
             Add("upd.retry", "Tap to retry", "Erneut versuchen");
             Add("upd.err.short", "Update failed", "Update-Fehler");
             Add("upd.check", "Check for updates", "Nach Updates suchen");
-            Add("upd.tray.update", "Update available (v{0}) — Install", "Update verfügbar (v{0}) — Installieren");
-            Add("upd.notify.title", "SpotiDial v{0} released", "SpotiDial v{0} ist da");
-            Add("upd.found", "New update v{0} is available — click to see what's new & install.", "Neues Update v{0} verfügbar — klicken für Neuheiten & Installation.");
+            Add("upd.tray.update", "Update available (v{0}) - Install", "Update verfügbar (v{0}) - Installieren");
+            Add("upd.notify.title", "Audial v{0} released", "Audial v{0} ist da");
+            Add("upd.found", "New update v{0} is available - click to see what's new & install.", "Neues Update v{0} verfügbar - klicken für Neuheiten & Installation.");
             Add("upd.ready", "Ready to install", "Bereit zur Installation");
             Add("upd.installbtn", "Download & install v{0}", "v{0} laden & installieren");
             Add("upd.clickhint", "One-click update", "Ein-Klick-Update");

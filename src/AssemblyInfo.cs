@@ -1,7 +1,7 @@
 using System.Reflection;
 
-[assembly: AssemblyTitle("Spotify Volume Knob")]
-[assembly: AssemblyDescription("Control only Spotify's volume by holding a hotkey and turning your keyboard volume knob.")]
-[assembly: AssemblyProduct("Spotify Volume Knob (Portable)")]
+[assembly: AssemblyTitle("Audial")]
+[assembly: AssemblyDescription("Dedicated Spotify volume control, live overlays, and Fullscreen Studio for Windows.")]
+[assembly: AssemblyProduct("Audial (Portable)")]
 [assembly: AssemblyVersion("3.3.1.0")]
 [assembly: AssemblyFileVersion("3.3.1.0")]

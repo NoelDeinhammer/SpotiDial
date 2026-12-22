@@ -75,7 +75,7 @@ namespace SpotifyVolumeKnob
         private readonly List<LayoutRow> _rows = new List<LayoutRow>();
 
         private Color _accent = Color.FromArgb(255, 30, 215, 96);
-        private string _headerTitle = "Spotify Volume Knob";
+        private string _headerTitle = "Audial";
         private string _holdBadge = "Ctrl";
 
         private float _menuW = 248f;
@@ -147,7 +147,7 @@ namespace SpotifyVolumeKnob
 
         public void SetHeader(string title, string holdBadge)
         {
-            _headerTitle = string.IsNullOrEmpty(title) ? "Spotify Volume Knob" : title;
+            _headerTitle = string.IsNullOrEmpty(title) ? "Audial" : title;
             _holdBadge = holdBadge ?? "";
         }
 

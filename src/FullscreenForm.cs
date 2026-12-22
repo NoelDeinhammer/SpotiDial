@@ -200,7 +200,7 @@ namespace SpotifyVolumeKnob
 
         public FullscreenForm()
         {
-            Text = "SpotiDial Fullscreen";
+            Text = "Audial Fullscreen";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;

@@ -1069,17 +1069,7 @@ namespace SpotifyVolumeKnob
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(Color.Transparent);
 
-                LiquidGlass.DrawOrb(g, new RectangleF(1, 1, 30, 30), accent, 1f);
-
-                Color fg = Gfx.ContrastText(accent);
-                using (Pen pen = new Pen(Color.FromArgb(230, fg), 2.5f))
-                {
-                    pen.StartCap = LineCap.Round;
-                    pen.EndCap = LineCap.Round;
-                    g.DrawArc(pen, 7, 8, 18, 11, 222, 96);
-                    g.DrawArc(pen, 9, 13, 14, 9, 222, 96);
-                    g.DrawArc(pen, 11, 18, 10, 7, 222, 96);
-                }
+                LiquidGlass.DrawAudialLogo(g, new RectangleF(1f, 1f, 30f, 30f), accent, true);
 
                 IntPtr hIcon = bmp.GetHicon();
                 try

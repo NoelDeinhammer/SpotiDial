@@ -2778,5 +2778,123 @@ namespace SpotifyVolumeKnob
                 g.DrawEllipse(rim, r);
             }
         }
+
+        /// <summary>
+        /// Audial C1 dynamic brand mark: matte-obsidian squircle, recessed groove,
+        /// tapered luminous volume sweep arc (dynamically colored by accent / cover color),
+        /// and matte-graphite dial core with crisp white pill notch.
+        /// </summary>
+        public static void DrawAudialLogo(Graphics g, RectangleF r, Color accent, bool drawSquircle)
+        {
+            float size = Math.Min(r.Width, r.Height);
+            if (size < 6f) return;
+            float cx = r.X + r.Width * 0.5f;
+            float cy = r.Y + r.Height * 0.5f;
+            bool compact = size <= 38f;
+
+            if (drawSquircle)
+            {
+                float rad = size * 0.235f;
+                using (GraphicsPath sq = Gfx.RoundRect(r, rad))
+                using (LinearGradientBrush bg = new LinearGradientBrush(
+                    new PointF(r.X, r.Y),
+                    new PointF(r.X, r.Bottom),
+                    Color.FromArgb(255, 29, 31, 39),
+                    Color.FromArgb(255, 15, 16, 21)))
+                {
+                    g.FillPath(bg, sq);
+                    using (Pen rim = new Pen(Color.FromArgb(compact ? 58 : 44, 255, 255, 255), Math.Max(0.8f, size * 0.018f)))
+                    {
+                        g.DrawPath(rim, sq);
+                    }
+                }
+            }
+
+            float arcR = size * (compact ? 0.345f : 0.335f);
+            float minHalfW = size * (compact ? 0.022f : 0.015f);
+            float maxHalfW = size * (compact ? 0.088f : 0.072f);
+
+            // Recessed full-sweep groove
+            using (Pen groove = new Pen(Color.FromArgb(34, 255, 255, 255), size * (compact ? 0.056f : 0.044f)))
+            {
+                groove.StartCap = LineCap.Round;
+                groove.EndCap = LineCap.Round;
+                g.DrawArc(groove, cx - arcR, cy - arcR, arcR * 2f, arcR * 2f, 132f, 276f);
+            }
+
+            // Tapered volume sweep arc (thin bottom-left 135 deg -> thick upper-right +245 deg)
+            const int segs = 36;
+            const float startDeg = 135f;
+            const float sweepDeg = 245f;
+            PointF[] outer = new PointF[segs + 1];
+            PointF[] inner = new PointF[segs + 1];
+            for (int i = 0; i <= segs; i++)
+            {
+                double u = (double)i / segs;
+                double radA = (startDeg + sweepDeg * u) * Math.PI / 180.0;
+                float hw = minHalfW + (maxHalfW - minHalfW) * (float)Math.Pow(u, 1.35);
+                float cos = (float)Math.Cos(radA);
+                float sin = (float)Math.Sin(radA);
+                outer[i] = new PointF(cx + (arcR + hw) * cos, cy + (arcR + hw) * sin);
+                inner[i] = new PointF(cx + (arcR - hw) * cos, cy + (arcR - hw) * sin);
+            }
+
+            using (GraphicsPath arcPath = new GraphicsPath())
+            {
+                arcPath.AddLines(outer);
+                PointF[] innerRev = new PointF[segs + 1];
+                for (int i = 0; i <= segs; i++) innerRev[i] = inner[segs - i];
+                arcPath.AddLines(innerRev);
+                arcPath.CloseFigure();
+
+                Color hi = Gfx.Lighten(accent, 0.28f);
+                RectangleF gradBox = new RectangleF(cx - arcR - maxHalfW, cy - arcR - maxHalfW, (arcR + maxHalfW) * 2f, (arcR + maxHalfW) * 2f);
+                using (LinearGradientBrush ab = new LinearGradientBrush(gradBox, accent, hi, 315f))
+                {
+                    g.FillPath(ab, arcPath);
+
+                    // Rounded start & end caps
+                    double sRad = startDeg * Math.PI / 180.0;
+                    float sx = cx + arcR * (float)Math.Cos(sRad);
+                    float sy = cy + arcR * (float)Math.Sin(sRad);
+                    g.FillEllipse(ab, sx - minHalfW, sy - minHalfW, minHalfW * 2f, minHalfW * 2f);
+
+                    double eRad = (startDeg + sweepDeg) * Math.PI / 180.0;
+                    float ex = cx + arcR * (float)Math.Cos(eRad);
+                    float ey = cy + arcR * (float)Math.Sin(eRad);
+                    g.FillEllipse(ab, ex - maxHalfW, ey - maxHalfW, maxHalfW * 2f, maxHalfW * 2f);
+                }
+            }
+
+            // Matte-graphite center dial core
+            float dialR = arcR * (compact ? 0.55f : 0.585f);
+            RectangleF dialRect = new RectangleF(cx - dialR, cy - dialR, dialR * 2f, dialR * 2f);
+            using (LinearGradientBrush db = new LinearGradientBrush(
+                new PointF(cx, cy - dialR),
+                new PointF(cx, cy + dialR),
+                Color.FromArgb(255, 42, 44, 54),
+                Color.FromArgb(255, 22, 24, 31)))
+            {
+                g.FillEllipse(db, dialRect);
+            }
+            using (Pen drim = new Pen(Color.FromArgb(46, 255, 255, 255), Math.Max(0.75f, size * 0.015f)))
+            {
+                g.DrawEllipse(drim, dialRect);
+            }
+
+            // Crisp white pill notch pointing at 20 deg (matches upper-right thick arc end)
+            GraphicsState st = g.Save();
+            g.TranslateTransform(cx, cy);
+            g.RotateTransform(20f);
+            float notchThick = Math.Max(1.6f, dialR * (compact ? 0.28f : 0.22f));
+            float notchLen = dialR * (compact ? 0.52f : 0.48f);
+            RectangleF notchR = new RectangleF(dialR * 0.30f, -notchThick * 0.5f, notchLen, notchThick);
+            using (GraphicsPath np = Gfx.RoundRect(notchR, notchThick * 0.5f))
+            using (SolidBrush nb = new SolidBrush(Color.FromArgb(245, 248, 250, 255)))
+            {
+                g.FillPath(nb, np);
+            }
+            g.Restore(st);
+        }
     }
 }
