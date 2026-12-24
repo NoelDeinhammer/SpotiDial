@@ -103,6 +103,11 @@ namespace SpotifyVolumeKnob
         // Opening / closing & chrome idle fade
         private float _openAnim;
         private bool _closing;
+        private bool _isIdleSession;
+        private Point _idleAnchorScreen;
+        private uint _idleTriggerInputTick;
+        private double _idleArmAtMs;
+        private double _lastAppliedOpacity = -1.0;
         private float _chromeAlpha = 1f;
         private double _lastMouseMoveMs;
         private Point _lastMouseScreen;
@@ -286,14 +291,39 @@ namespace SpotifyVolumeKnob
 
         public void OpenOnScreen(Screen targetScreen, TrackInfo track, Bitmap coverCopy, bool hasCoverColor, Color coverColor, SpotifyAudioState volState)
         {
+            OpenOnScreenInternal(targetScreen, track, coverCopy, hasCoverColor, coverColor, volState, false);
+        }
+
+        public void OpenIdleOnScreen(Screen targetScreen, TrackInfo track, Bitmap coverCopy, bool hasCoverColor, Color coverColor, SpotifyAudioState volState)
+        {
+            OpenOnScreenInternal(targetScreen, track, coverCopy, hasCoverColor, coverColor, volState, true);
+        }
+
+        private void ApplyWindowOpacity(double op)
+        {
+            if (op < 0.0) op = 0.0;
+            else if (op > 1.0) op = 1.0;
+            if (Math.Abs(op - _lastAppliedOpacity) > 0.004 || (op == 1.0 && _lastAppliedOpacity != 1.0) || (op == 0.0 && _lastAppliedOpacity != 0.0))
+            {
+                _lastAppliedOpacity = op;
+                try { Opacity = op; } catch { }
+            }
+        }
+
+        private void OpenOnScreenInternal(Screen targetScreen, TrackInfo track, Bitmap coverCopy, bool hasCoverColor, Color coverColor, SpotifyAudioState volState, bool isIdleMode)
+        {
             Screen scr = targetScreen ?? Screen.PrimaryScreen;
             Rectangle bounds = scr.Bounds;
 
             _closing = false;
+            _isIdleSession = isIdleMode;
             _openAnim = 0f;
-            _chromeAlpha = 1f;
+            _chromeAlpha = isIdleMode ? 0.16f : 1f;
             _lastMouseMoveMs = _clock.Elapsed.TotalMilliseconds;
             _lastMouseScreen = Cursor.Position;
+            _idleAnchorScreen = _lastMouseScreen;
+            Native.TryGetLastInputTick(out _idleTriggerInputTick);
+            _idleArmAtMs = _lastMouseMoveMs + 550.0;
             _lastTickMs = _lastMouseMoveMs;
             _draggingSeek = false;
             _draggingVol = false;
@@ -346,9 +376,14 @@ namespace SpotifyVolumeKnob
             PollTimelineNow();
             PollExtrasNow();
 
+            // Pre-render first frame while completely transparent so there is zero black pop/flash!
+            ApplyWindowOpacity(0.0);
             if (!Visible) Show();
-            Native.SetForegroundWindow(Handle);
-            Activate();
+            if (!isIdleMode)
+            {
+                Native.SetForegroundWindow(Handle);
+                Activate();
+            }
             BringToFront();
 
             SyncAudioMeterState();
@@ -1233,15 +1268,38 @@ namespace SpotifyVolumeKnob
             bool active = false;
             bool interactiveAnim = _draggingSeek || _draggingVol;
 
+            if (_isIdleSession && !_closing && now >= _idleArmAtMs)
+            {
+                uint curInputTick;
+                if (Native.TryGetLastInputTick(out curInputTick) && curInputTick != _idleTriggerInputTick)
+                {
+                    Point curScr = Cursor.Position;
+                    int dx = Math.Abs(curScr.X - _idleAnchorScreen.X);
+                    int dy = Math.Abs(curScr.Y - _idleAnchorScreen.Y);
+                    // Dismiss on any keyboard press (cursor didn't move) or intentional mouse move (>16px)
+                    if ((dx == 0 && dy == 0) || dx > 16 || dy > 16)
+                    {
+                        CloseFullscreen();
+                    }
+                    else
+                    {
+                        _idleTriggerInputTick = curInputTick;
+                    }
+                }
+            }
+
             if (_closing)
             {
-                _openAnim = Gfx.Approach(_openAnim, 0f, dt, 24f);
+                _openAnim = Math.Max(0f, _openAnim - dt / 0.34f);
+                ApplyWindowOpacity(Gfx.EaseOutCubic(_openAnim));
                 active = true;
                 interactiveAnim = true;
-                if (_openAnim <= 0.03f)
+                if (_openAnim <= 0.01f)
                 {
                     _openAnim = 0f;
                     _closing = false;
+                    _isIdleSession = false;
+                    ApplyWindowOpacity(0.0);
                     _pacer.Stop();
                     _clockPollTimer.Stop();
                     _audioMeter.SetActive(false);
@@ -1252,13 +1310,22 @@ namespace SpotifyVolumeKnob
                     return;
                 }
             }
-            else if (_openAnim < 0.996f)
+            else if (_openAnim < 0.998f)
             {
-                _openAnim = Gfx.Approach(_openAnim, 1f, dt, 22f);
+                float openDur = _isIdleSession ? 1.45f : 0.38f;
+                _openAnim = Math.Min(1f, _openAnim + dt / openDur);
+                double winOp = _isIdleSession
+                    ? Gfx.EaseOutCubic(Gfx.Clamp01(_openAnim / 0.56f))
+                    : Gfx.EaseOutCubic(_openAnim);
+                ApplyWindowOpacity(winOp);
                 active = true;
                 interactiveAnim = true;
             }
-            else _openAnim = 1f;
+            else
+            {
+                _openAnim = 1f;
+                ApplyWindowOpacity(1.0);
+            }
 
             Color tgtAcc = TargetAccent();
             if (_shownAccent.ToArgb() != tgtAcc.ToArgb())
@@ -1606,32 +1673,50 @@ namespace SpotifyVolumeKnob
                 float stageH = Math.Max(140f, dockTop - stageTop - (float)Math.Round((portrait ? 18f : 12f) * s));
                 RectangleF stageRect = new RectangleF(sidePad, stageTop, w - sidePad * 2f, stageH);
 
-                switch (_stage)
+                float stageReveal = _isIdleSession
+                    ? Gfx.EaseOutCubic(Gfx.Clamp01((_openAnim - 0.14f) / 0.62f))
+                    : Gfx.EaseOutCubic(_openAnim);
+                float dockReveal = _isIdleSession
+                    ? Gfx.EaseOutCubic(Gfx.Clamp01((_openAnim - 0.34f) / 0.66f))
+                    : Gfx.EaseOutCubic(_openAnim);
+
+                if (stageReveal > 0.01f)
                 {
-                    case FullscreenStage.Cover:
-                        DrawCoverStage(g, stageRect, accent, s, portrait);
-                        break;
-                    case FullscreenStage.Vinyl:
-                        DrawVinylStage(g, stageRect, w, accent, s, portrait);
-                        break;
-                    case FullscreenStage.Ambient:
-                        DrawAmbientStage(g, stageRect, w, accent, s, portrait);
-                        break;
+                    GraphicsState stHero = g.Save();
+                    float liftY = (1f - stageReveal) * (_isIdleSession ? 38f : 14f) * s;
+                    float sc = 1f - (1f - stageReveal) * (_isIdleSession ? 0.065f : 0.025f);
+                    float hcx = stageRect.X + stageRect.Width * 0.5f;
+                    float hcy = stageRect.Y + stageRect.Height * 0.5f;
+                    g.TranslateTransform(hcx, hcy + liftY);
+                    g.ScaleTransform(sc, sc);
+                    g.TranslateTransform(-hcx, -hcy);
+
+                    switch (_stage)
+                    {
+                        case FullscreenStage.Cover:
+                            DrawCoverStage(g, stageRect, accent, s, portrait);
+                            break;
+                        case FullscreenStage.Vinyl:
+                            DrawVinylStage(g, stageRect, w, accent, s, portrait);
+                            break;
+                        case FullscreenStage.Ambient:
+                            DrawAmbientStage(g, stageRect, w, accent, s, portrait);
+                            break;
+                    }
+                    g.Restore(stHero);
                 }
 
-                DrawTopBar(g, w, topPad, topH, sidePad, accent, s);
-
-                RectangleF dockRect = new RectangleF((w - dockMaxW) * 0.5f, dockTop, dockMaxW, dockH);
-                DrawBottomDock(g, dockRect, accent, s, stackedDock);
-            }
-
-            if (open < 0.995f)
-            {
-                int curtainA = Gfx.Clamp((int)((1f - open) * 255f), 0, 255);
-                if (curtainA > 2)
+                if (dockReveal > 0.01f)
                 {
-                    using (SolidBrush cb = new SolidBrush(Color.FromArgb(curtainA, 8, 9, 13)))
-                        g.FillRectangle(cb, 0, 0, w, h);
+                    GraphicsState stDock = g.Save();
+                    float dockLift = (1f - dockReveal) * (_isIdleSession ? 22f : 10f) * s;
+                    g.TranslateTransform(0f, dockLift);
+
+                    DrawTopBar(g, w, topPad, topH, sidePad, accent, s);
+
+                    RectangleF dockRect = new RectangleF((w - dockMaxW) * 0.5f, dockTop, dockMaxW, dockH);
+                    DrawBottomDock(g, dockRect, accent, s, stackedDock);
+                    g.Restore(stDock);
                 }
             }
         }
@@ -2974,6 +3059,14 @@ namespace SpotifyVolumeKnob
         {
             base.OnMouseMove(e);
             Point scr = Cursor.Position;
+            if (_isIdleSession && !_closing && _clock.Elapsed.TotalMilliseconds >= _idleArmAtMs)
+            {
+                if (Math.Abs(scr.X - _idleAnchorScreen.X) > 16 || Math.Abs(scr.Y - _idleAnchorScreen.Y) > 16)
+                {
+                    CloseFullscreen();
+                    return;
+                }
+            }
             if (Math.Abs(scr.X - _lastMouseScreen.X) > 2 || Math.Abs(scr.Y - _lastMouseScreen.Y) > 2)
             {
                 _lastMouseScreen = scr;
@@ -3153,6 +3246,14 @@ namespace SpotifyVolumeKnob
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
+
+            if (_isIdleSession && !_closing)
+            {
+                CloseFullscreen();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            }
 
             if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.F11 || (e.Control && e.KeyCode == Keys.F))
             {

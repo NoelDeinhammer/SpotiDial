@@ -41,7 +41,8 @@ namespace SpotifyVolumeKnob
     {
         public const string RepoOwner = "SplxtSmly";
         public const string RepoName = "Audial";
-        public const string AssetName = "SpotifyVolumeKnob.exe";
+        public const string AssetName = "Audial.exe";
+        public const string LegacyAssetName = "SpotifyVolumeKnob.exe";
         public const string LatestApiUrl = "https://api.github.com/repos/" + RepoOwner + "/" + RepoName + "/releases/latest";
         public const string ManifestRawUrl = "https://raw.githubusercontent.com/" + RepoOwner + "/" + RepoName + "/main/version.json";
 
@@ -358,26 +359,30 @@ namespace SpotifyVolumeKnob
 
             string htmlUrl = MatchJsonString(json, "html_url");
 
-            // Find exact SpotifyVolumeKnob.exe asset block so we never pick a zip or secondary exe
+            // Prefer Audial.exe, with automatic fallback to legacy SpotifyVolumeKnob.exe
             string downloadUrl = null;
             string sha256 = null;
+            string[] preferredAssets = new string[] { AssetName, LegacyAssetName };
             MatchCollection assets = Regex.Matches(json, "\"name\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase);
-            foreach (Match m in assets)
+            for (int pi = 0; pi < preferredAssets.Length && string.IsNullOrEmpty(downloadUrl); pi++)
             {
-                if (!string.Equals(m.Groups[1].Value, AssetName, StringComparison.OrdinalIgnoreCase)) continue;
-                int start = Math.Max(0, m.Index - 20);
-                int end = Math.Min(json.Length, m.Index + 1200);
-                string slice = json.Substring(start, end - start);
-                string candidate = MatchJsonString(slice, "browser_download_url");
-                if (!string.IsNullOrEmpty(candidate) && IsAllowedDownloadUrl(candidate, allowLocalUrl))
+                foreach (Match m in assets)
                 {
-                    downloadUrl = candidate;
-                    string digest = MatchJsonString(slice, "digest");
-                    if (!string.IsNullOrEmpty(digest) && digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(m.Groups[1].Value, preferredAssets[pi], StringComparison.OrdinalIgnoreCase)) continue;
+                    int start = Math.Max(0, m.Index - 20);
+                    int end = Math.Min(json.Length, m.Index + 1200);
+                    string slice = json.Substring(start, end - start);
+                    string candidate = MatchJsonString(slice, "browser_download_url");
+                    if (!string.IsNullOrEmpty(candidate) && IsAllowedDownloadUrl(candidate, allowLocalUrl))
                     {
-                        sha256 = digest.Substring(7).Trim().ToLowerInvariant();
+                        downloadUrl = candidate;
+                        string digest = MatchJsonString(slice, "digest");
+                        if (!string.IsNullOrEmpty(digest) && digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            sha256 = digest.Substring(7).Trim().ToLowerInvariant();
+                        }
+                        break;
                     }
-                    break;
                 }
             }
 
@@ -509,7 +514,7 @@ namespace SpotifyVolumeKnob
 
         private void InstallWorker(UpdateInfo info)
         {
-            string tempExe = Path.Combine(Path.GetTempPath(), "SpotiDial_update_" + info.VersionText + ".exe");
+            string tempExe = Path.Combine(Path.GetTempPath(), "Audial_update_" + info.VersionText + ".exe");
             try
             {
                 EnsureTls12();
@@ -597,8 +602,8 @@ namespace SpotifyVolumeKnob
                 StringComparison.OrdinalIgnoreCase);
 
             string backupExe = sameVolume
-                ? Path.Combine(tempDir, "SpotiDial_old_" + Guid.NewGuid().ToString("N") + ".exe")
-                : Path.Combine(currentDir, ".SpotiDial_old_" + Guid.NewGuid().ToString("N") + ".exe");
+                ? Path.Combine(tempDir, "Audial_old_" + Guid.NewGuid().ToString("N") + ".exe")
+                : Path.Combine(currentDir, ".Audial_old_" + Guid.NewGuid().ToString("N") + ".exe");
 
             try
             {

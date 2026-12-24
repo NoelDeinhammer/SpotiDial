@@ -98,6 +98,8 @@ namespace SpotifyVolumeKnob
         private Color _lastTrayAccent = Color.Empty;
         private SettingsForm _settingsForm;
         private FullscreenForm _fullscreenForm;
+        private System.Windows.Forms.Timer _idleFullscreenTimer;
+        private uint _idleDismissedInputTick;
         private bool _returnToSettingsAfterFullscreen;
         private UpdateInfo _lastDownloadInfo;
         private System.Windows.Forms.Timer _postUpdateShowTimer;
@@ -212,6 +214,11 @@ namespace SpotifyVolumeKnob
             };
             _trayIcon.Visible = true;
             RefreshTrayUi();
+
+            _idleFullscreenTimer = new System.Windows.Forms.Timer();
+            _idleFullscreenTimer.Interval = 2000;
+            _idleFullscreenTimer.Tick += OnIdleFullscreenTick;
+            if (_settings.IdleFullscreenEnabled) _idleFullscreenTimer.Start();
 
             string hk = Lang.HoldName(_settings.MainHold, _settings.MainHold);
             if (justUpdated)
@@ -713,10 +720,15 @@ namespace SpotifyVolumeKnob
 
         private void EnterFullscreen(bool fromSettings)
         {
+            EnterFullscreen(fromSettings, false);
+        }
+
+        private void EnterFullscreen(bool fromSettings, bool idleMode)
+        {
             EnsureFullscreenForm();
             if (_fullscreenForm.IsFullscreenOpen)
             {
-                _fullscreenForm.CloseFullscreen();
+                if (!idleMode) _fullscreenForm.CloseFullscreen();
                 return;
             }
 
@@ -743,11 +755,38 @@ namespace SpotifyVolumeKnob
             SpotifyAudioState volState = SpotifyAudioController.GetState();
             Bitmap coverCopy = _osd.CloneCover();
             _albumArt.WantHiRes = true;
-            _fullscreenForm.OpenOnScreen(targetScr, _trackMonitor.Current, coverCopy, _osd.HasCoverColor, _osd.CurrentCoverColor, volState);
+            if (idleMode)
+            {
+                _fullscreenForm.OpenIdleOnScreen(targetScr, _trackMonitor.Current, coverCopy, _osd.HasCoverColor, _osd.CurrentCoverColor, volState);
+            }
+            else
+            {
+                _fullscreenForm.OpenOnScreen(targetScr, _trackMonitor.Current, coverCopy, _osd.HasCoverColor, _osd.CurrentCoverColor, volState);
+            }
             _fullscreenForm.SyncExtras(_osd.CurrentExtras.ShuffleMode, _osd.CurrentExtras.RepeatMode, _osd.IsCurrentTrackLiked);
             if (_trackMonitor.Current.HasTrack)
             {
                 _albumArt.RequestForTrack(_trackMonitor.Current, true);
+            }
+        }
+
+        private void OnIdleFullscreenTick(object sender, EventArgs e)
+        {
+            if (!_settings.IdleFullscreenEnabled) return;
+            if (IsFullscreenActive) return;
+            if (!_trackMonitor.Current.HasTrack || !_trackMonitor.Current.IsPlaying) return;
+            if (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.Visible) return;
+
+            uint lastTick;
+            if (!Native.TryGetLastInputTick(out lastTick)) return;
+            if (lastTick == _idleDismissedInputTick) return;
+
+            uint idleMs = unchecked(Native.GetTickCount() - lastTick);
+            uint thresholdMs = (uint)Math.Max(1, _settings.IdleFullscreenMinutes) * 60000u;
+            if (idleMs >= thresholdMs)
+            {
+                _idleDismissedInputTick = lastTick;
+                EnterFullscreen(false, true);
             }
         }
 
@@ -824,6 +863,11 @@ namespace SpotifyVolumeKnob
             if (_fullscreenForm != null && !_fullscreenForm.IsDisposed)
             {
                 _fullscreenForm.ApplySettings(_settings.Accent, _settings.UseCoverColor, _settings.AudioSensitivityPercent, _settings.FullscreenMode, _settings.FullscreenBackground, _settings.FullscreenBgOpacityPercent);
+            }
+            if (_idleFullscreenTimer != null)
+            {
+                if (_settings.IdleFullscreenEnabled && !_idleFullscreenTimer.Enabled) _idleFullscreenTimer.Start();
+                else if (!_settings.IdleFullscreenEnabled && _idleFullscreenTimer.Enabled) _idleFullscreenTimer.Stop();
             }
             UpdateTrayAccent();
 

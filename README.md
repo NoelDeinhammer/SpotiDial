@@ -77,7 +77,7 @@
 - **Quick Settings**: Right-click the overlay or press `F11` (configurable) to jump in and switch stages or backdrops on the fly.
 
 ### Lightweight & Portable
-- **Zero External Dependencies**: Pure C# (.NET Framework 4.x), single portable executable with shared global config in `%AppData%\SpotiDial\settings.ini`.
+- **Zero External Dependencies**: Pure C# (.NET Framework 4.x), single portable executable with shared global config in `%AppData%\Audial\settings.ini`.
 - **Built-In Auto-Updater**: Checks GitHub Releases on startup and hourly, verifies SHA-256 checksums, and displays a built-in What's New & Changelog tab.
 - **Languages**: English and German (`EN` / `DE`).
 
@@ -101,7 +101,7 @@ All shortcuts can be customized in `Settings > Shortcuts`.
 
 ## Download & Usage
 
-1. Download `SpotifyVolumeKnob.exe` (or `SpotifyVolumeKnob-Portable.zip`) from the [Latest Release](https://github.com/SplxtSmly/Audial/releases/latest).
+1. Download `Audial.exe` (or `Audial-Portable.zip`) from the [Latest Release](https://github.com/SplxtSmly/Audial/releases/latest).
 2. Run the `.exe` anywhere. Audial starts directly in your Windows system tray.
 3. Left-click or right-click the tray icon to open Settings or quick actions.
 
@@ -121,4 +121,4 @@ No Visual Studio or NuGet packages required. Uses the built-in Windows `.NET Fra
 .\build.ps1
 ```
 
-This compiles `SpotifyVolumeKnob.exe` (with embedded fonts and multi-resolution icon) and packages `SpotifyVolumeKnob-Portable.zip`.
+This compiles `Audial.exe` (with embedded fonts and multi-resolution icon) and packages `Audial-Portable.zip`.

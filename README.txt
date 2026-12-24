@@ -11,12 +11,12 @@ Default shortcuts (you can change these in Settings > Shortcuts):
 - Middle mouse + Side buttons: Play / Pause
 
 How to use:
-Run SpotifyVolumeKnob.exe. It sits in your system tray (no taskbar window).
+Run Audial.exe. It sits in your system tray (no taskbar window).
 Left-click, right-click, or double-click the tray icon to open Settings or the menu.
 Works on Windows 10 and 11, no installer needed.
 
 Settings file:
-Saved in %AppData%\SpotiDial\settings.ini so all versions share the same settings.
+Saved in %AppData%\Audial\settings.ini so all versions share the same settings.
 
 Windows SmartScreen:
 The app isn't code-signed. If Windows shows a warning on first launch, click "More info" -> "Run anyway".
