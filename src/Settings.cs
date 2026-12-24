@@ -71,8 +71,10 @@ namespace SpotifyVolumeKnob
     public sealed class AppSettings
     {
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string AppName = "SpotifyVolumeKnob";
-        private const string GlobalDirName = "SpotiDial";
+        private const string AppName = "Audial";
+        private const string LegacyAppName = "SpotifyVolumeKnob";
+        private const string GlobalDirName = "Audial";
+        private const string LegacyGlobalDirName = "SpotiDial";
         public static readonly Color DefaultAccent = Color.FromArgb(255, 30, 215, 96);
 
         public HoldKind MainHold { get; set; }
@@ -103,6 +105,8 @@ namespace SpotifyVolumeKnob
         public FullscreenStage FullscreenMode { get; set; }
         public FullscreenBackgroundMode FullscreenBackground { get; set; }
         public int FullscreenBgOpacityPercent { get; set; }
+        public bool IdleFullscreenEnabled { get; set; }
+        public int IdleFullscreenMinutes { get; set; }
         public string LastNotifiedUpdateTag { get; set; }
         public string Language { get; set; }
         public bool HasCustomPosition { get; set; }
@@ -143,6 +147,8 @@ namespace SpotifyVolumeKnob
             FullscreenMode = FullscreenStage.Cover;
             FullscreenBackground = FullscreenBackgroundMode.Atmospheric;
             FullscreenBgOpacityPercent = 70;
+            IdleFullscreenEnabled = false;
+            IdleFullscreenMinutes = 5;
             LastNotifiedUpdateTag = "";
             Language = Lang.DetectDefault();
             HasCustomPosition = false;
@@ -216,7 +222,13 @@ namespace SpotifyVolumeKnob
         private static string GetLegacyAppDataSettingsPath()
         {
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            return Path.Combine(Path.Combine(appData, AppName), "settings.ini");
+            return Path.Combine(Path.Combine(appData, LegacyAppName), "settings.ini");
+        }
+
+        private static string GetLegacySpotiDialSettingsPath()
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(Path.Combine(appData, LegacyGlobalDirName), "settings.ini");
         }
 
         private static string GetAppDataSettingsPath()
@@ -227,12 +239,12 @@ namespace SpotifyVolumeKnob
 
         internal static string GetRestartSnapshotPath()
         {
-            return Path.Combine(Path.GetTempPath(), "SpotiDial_restart_settings.ini");
+            return Path.Combine(Path.GetTempPath(), "Audial_restart_settings.ini");
         }
 
         private static string GetSettingsPath()
         {
-            // Global shared location (%AppData%\SpotiDial\settings.ini) so every exe copy/version
+            // Global shared location (%AppData%\Audial\settings.ini) so every exe copy/version
             // shares the exact same settings and zero files clutter the executable folder.
             return GetAppDataSettingsPath();
         }
@@ -245,17 +257,21 @@ namespace SpotifyVolumeKnob
         internal static AppSettings LoadWithRecovery(float dpiScale, bool justUpdated)
         {
             string snapshot = GetRestartSnapshotPath();
+            string legacySnapshot = Path.Combine(Path.GetTempPath(), "SpotiDial_restart_settings.ini");
             string primary = GetSettingsPath();
             string chosen = primary;
 
             if (!HasUsableSettingsFile(chosen))
             {
                 string bak = primary + ".bak";
+                string legacySpotiDial = GetLegacySpotiDialSettingsPath();
                 string legacyAppData = GetLegacyAppDataSettingsPath();
                 string legacyPortable = Path.Combine(GetExeDir(), "settings.ini");
 
                 if (justUpdated && HasUsableSettingsFile(snapshot)) chosen = snapshot;
+                else if (justUpdated && HasUsableSettingsFile(legacySnapshot)) chosen = legacySnapshot;
                 else if (HasUsableSettingsFile(bak)) chosen = bak;
+                else if (HasUsableSettingsFile(legacySpotiDial)) chosen = legacySpotiDial;
                 else if (HasUsableSettingsFile(legacyPortable) && HasUsableSettingsFile(legacyAppData))
                 {
                     chosen = (File.GetLastWriteTimeUtc(legacyPortable) >= File.GetLastWriteTimeUtc(legacyAppData))
@@ -267,7 +283,7 @@ namespace SpotifyVolumeKnob
 
             AppSettings loaded = LoadFromPath(dpiScale, chosen);
 
-            // Persist immediately into %AppData%\SpotiDial\settings.ini if migrated/recovered
+            // Persist immediately into %AppData%\Audial\settings.ini if migrated/recovered
             if (!string.Equals(chosen, primary, StringComparison.OrdinalIgnoreCase) && HasUsableSettingsFile(chosen))
             {
                 loaded.Save();
@@ -276,6 +292,16 @@ namespace SpotifyVolumeKnob
             if (File.Exists(snapshot))
             {
                 try { File.Delete(snapshot); } catch { }
+            }
+            if (File.Exists(legacySnapshot))
+            {
+                try { File.Delete(legacySnapshot); } catch { }
+            }
+
+            // Migrate legacy Windows startup entry ("SpotifyVolumeKnob" -> "Audial") transparently
+            if (IsStartupEnabled())
+            {
+                SetStartupEnabled(true);
             }
 
             return loaded;
@@ -457,6 +483,13 @@ namespace SpotifyVolumeKnob
                         case "fullscreenbgopacity":
                             if (int.TryParse(val, out iv) && iv >= 15 && iv <= 100) s.FullscreenBgOpacityPercent = iv;
                             break;
+                        case "idlefullscreen":
+                            if (bool.TryParse(val, out bv)) s.IdleFullscreenEnabled = bv;
+                            else s.IdleFullscreenEnabled = (val == "1");
+                            break;
+                        case "idlefullscreenminutes":
+                            if (int.TryParse(val, out iv) && iv >= 1 && iv <= 30) s.IdleFullscreenMinutes = iv;
+                            break;
                         case "lastnotifiedupdatetag":
                             s.LastNotifiedUpdateTag = val ?? "";
                             break;
@@ -548,6 +581,8 @@ namespace SpotifyVolumeKnob
             sb.AppendLine("FullscreenMode=" + FullscreenMode.ToString());
             sb.AppendLine("FullscreenBackground=" + FullscreenBackground.ToString());
             sb.AppendLine("FullscreenBgOpacity=" + FullscreenBgOpacityPercent.ToString());
+            sb.AppendLine("IdleFullscreen=" + IdleFullscreenEnabled.ToString());
+            sb.AppendLine("IdleFullscreenMinutes=" + IdleFullscreenMinutes.ToString());
             if (!string.IsNullOrEmpty(LastNotifiedUpdateTag)) sb.AppendLine("LastNotifiedUpdateTag=" + LastNotifiedUpdateTag);
             sb.AppendLine("Language=" + Language);
             sb.AppendLine("HasCustomPosition=" + HasCustomPosition.ToString());
@@ -605,7 +640,7 @@ namespace SpotifyVolumeKnob
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, false))
                 {
                     if (key == null) return false;
-                    return key.GetValue(AppName) != null;
+                    return key.GetValue(AppName) != null || key.GetValue(LegacyAppName) != null;
                 }
             }
             catch
@@ -621,6 +656,10 @@ namespace SpotifyVolumeKnob
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, true))
                 {
                     if (key == null) return;
+                    if (key.GetValue(LegacyAppName) != null)
+                    {
+                        key.DeleteValue(LegacyAppName, false);
+                    }
                     if (enabled)
                     {
                         key.SetValue(AppName, "\"" + Application.ExecutablePath + "\"");

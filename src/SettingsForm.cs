@@ -139,6 +139,7 @@ namespace SpotifyVolumeKnob
         private ToggleAnim _togStartup;
         private bool _startupEnabledCached;
         private ToggleAnim _togPauseZero;
+        private ToggleAnim _togIdleFs;
         private ToggleAnim _togCustomPresets;
         private float _clickThroughReveal;
         private ToggleAnim _togTrackPop;
@@ -152,6 +153,7 @@ namespace SpotifyVolumeKnob
         private RectangleF _sensRect;
         private RectangleF _opacityRect;
         private RectangleF _fsBgOpacityRect;
+        private RectangleF _fsIdleMinRect;
         private RectangleF _miniScreenRect;
         private float _currentHue = 141f;
 
@@ -292,6 +294,7 @@ namespace SpotifyVolumeKnob
             _startupEnabledCached = AppSettings.IsStartupEnabled();
             _togStartup = ToggleAnim.Initial(_startupEnabledCached);
             _togPauseZero = ToggleAnim.Initial(settings.PauseAtZero);
+            _togIdleFs = ToggleAnim.Initial(settings.IdleFullscreenEnabled);
             _togCustomPresets = ToggleAnim.Initial(settings.CustomPresetsEnabled);
             _clickThroughReveal = (settings.ShowOsd && settings.AlwaysShowOverlay) ? 1f : 0f;
             _togTrackPop = ToggleAnim.Initial(settings.ShowOnTrackChange);
@@ -958,6 +961,7 @@ namespace SpotifyVolumeKnob
             if (StepToggleAnim(ref _togWheel, _settings.MouseWheelEnabled, dt)) stillAnimating = true;
             if (StepToggleAnim(ref _togStartup, _startupEnabledCached, dt)) stillAnimating = true;
             if (StepToggleAnim(ref _togPauseZero, _settings.PauseAtZero, dt)) stillAnimating = true;
+            if (StepToggleAnim(ref _togIdleFs, _settings.IdleFullscreenEnabled, dt)) stillAnimating = true;
             if (StepToggleAnim(ref _togCustomPresets, _settings.CustomPresetsEnabled, dt)) stillAnimating = true;
             float ctTgt = (_settings.ShowOsd && _settings.AlwaysShowOverlay) ? 1f : 0f;
             if (Math.Abs(_clickThroughReveal - ctTgt) > 0.002f)
@@ -1456,6 +1460,7 @@ namespace SpotifyVolumeKnob
                 if (_activeTab == 2 && Gfx.Inset(_sensRect, -6f).Contains(pt)) { _activeDrag = "sens"; Capture = true; StartLoop(); UpdateSliderFromPoint("sens", pt); return; }
                 if (_activeTab == 2 && _settings.BackgroundMode != OverlayBackgroundMode.Transparent && Gfx.Inset(_opacityRect, -6f).Contains(pt)) { _activeDrag = "opacity"; Capture = true; StartLoop(); UpdateSliderFromPoint("opacity", pt); return; }
                 if (_activeTab == 3 && Gfx.Inset(_fsBgOpacityRect, -6f).Contains(pt)) { _activeDrag = "fsbgopacity"; Capture = true; StartLoop(); UpdateSliderFromPoint("fsbgopacity", pt); return; }
+                if (_activeTab == 3 && _settings.IdleFullscreenEnabled && Gfx.Inset(_fsIdleMinRect, -6f).Contains(pt)) { _activeDrag = "fsidlemin"; Capture = true; StartLoop(); UpdateSliderFromPoint("fsidlemin", pt); return; }
                 if (_activeTab == 1 && _miniScreenRect.Contains(pt))
                 {
                     HitItem snapHit = HitTest(pt);
@@ -1567,6 +1572,7 @@ namespace SpotifyVolumeKnob
                 else if (_activeTab == 3)
                 {
                     if (Gfx.Inset(_fsBgOpacityRect, -7f).Contains(pt)) newHover = "slider:fsbgopacity";
+                    else if (_settings.IdleFullscreenEnabled && Gfx.Inset(_fsIdleMinRect, -7f).Contains(pt)) newHover = "slider:fsidlemin";
                 }
             }
             if (newHover != _hoveredId)
@@ -1706,6 +1712,17 @@ namespace SpotifyVolumeKnob
                     RenderLayered(false);
                 }
             }
+            else if (which == "fsidlemin")
+            {
+                float t = Gfx.Clamp01((pt.X - _fsIdleMinRect.X) / Math.Max(1f, _fsIdleMinRect.Width));
+                int mins = Gfx.Clamp((int)Math.Round(1f + t * 29f), 1, 30);
+                if (mins != _settings.IdleFullscreenMinutes)
+                {
+                    _settings.IdleFullscreenMinutes = mins;
+                    NotifyChanged();
+                    RenderLayered(false);
+                }
+            }
         }
 
         private void UpdateMiniScreenFromPoint(PointF pt, bool preview)
@@ -1801,6 +1818,7 @@ namespace SpotifyVolumeKnob
             if (id.StartsWith("bgmode:")) { _settings.BackgroundMode = (OverlayBackgroundMode)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
             if (id.StartsWith("fsstage:")) { _settings.FullscreenMode = (FullscreenStage)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id.StartsWith("fsbg:")) { _settings.FullscreenBackground = (FullscreenBackgroundMode)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); return; }
+            if (id == "tog:idlefs") { _settings.IdleFullscreenEnabled = !_settings.IdleFullscreenEnabled; _settings.Save(); NotifyChanged(); StartLoop(); return; }
             if (id == "btn:fslaunch") { Action fs = FullscreenRequested; if (fs != null) fs(); return; }
             if (id.StartsWith("colormode:")) { _settings.UseCoverColor = (bool)hit.Tag; _settings.Save(); NotifyChanged(); StartLoop(); _osd.ShowPreview(); return; }
             if (id.StartsWith("font:"))
@@ -2843,15 +2861,15 @@ namespace SpotifyVolumeKnob
 
         private void DrawFullscreenTab(Graphics g, RectangleF body, float a)
         {
-            float gap = 12f;
+            float gap = 10f;
             float y = body.Y;
 
-            // 1. FULLSCREEN VIEW — Cover | Vinyl | Ambient gliding segmented selector
-            RectangleF cStage = new RectangleF(body.X, y, body.Width, HdrH + 62f);
+            // 1. FULLSCREEN VIEW - Cover | Vinyl | Ambient gliding segmented selector
+            RectangleF cStage = new RectangleF(body.X, y, body.Width, HdrH + 54f);
             LiquidGlass.DrawBentoCard(g, cStage, 10f, a);
             DrawCardHeader(g, cStage, Lang.T("sec.fs.stage"), a);
 
-            RectangleF stageTrack = new RectangleF(cStage.X + 16f, cStage.Y + HdrH + 12f, cStage.Width - 32f, 38f);
+            RectangleF stageTrack = new RectangleF(cStage.X + 16f, cStage.Y + HdrH + 10f, cStage.Width - 32f, 34f);
             int stageIdx = (int)_settings.FullscreenMode;
             if (stageIdx < 0 || stageIdx > 2) stageIdx = 0;
             DrawSegmentedGroup(g, stageTrack,
@@ -2862,17 +2880,17 @@ namespace SpotifyVolumeKnob
 
             y = cStage.Bottom + gap;
 
-            // 2. ALBUM ARTWORK BACKGROUND — 3 choosable artwork modes (1: Artwork, 2: Spinning, 3: Atmospheric) + Intensity slider
-            float optRowH = 56f;
-            float optGap = 6f;
-            float wellPad = 6f;
+            // 2. ALBUM ARTWORK BACKGROUND - 3 choosable artwork modes + Intensity slider
+            float optRowH = 44f;
+            float optGap = 5f;
+            float wellPad = 5f;
             float wellH = wellPad * 2f + 3f * optRowH + 2f * optGap;
-            float sliderAreaH = 66f;
-            RectangleF cBg = new RectangleF(body.X, y, body.Width, HdrH + 12f + wellH + 12f + sliderAreaH);
+            float sliderAreaH = 54f;
+            RectangleF cBg = new RectangleF(body.X, y, body.Width, HdrH + 10f + wellH + 10f + sliderAreaH);
             LiquidGlass.DrawBentoCard(g, cBg, 10f, a);
             DrawCardHeader(g, cBg, Lang.T("sec.fs.bg"), a);
 
-            RectangleF bgWell = new RectangleF(cBg.X + 16f, cBg.Y + HdrH + 12f, cBg.Width - 32f, wellH);
+            RectangleF bgWell = new RectangleF(cBg.X + 16f, cBg.Y + HdrH + 10f, cBg.Width - 32f, wellH);
             LiquidGlass.DrawRecessedWell(g, bgWell, 8f, a);
 
             FullscreenBackgroundMode[] bgModes = new FullscreenBackgroundMode[]
@@ -2921,7 +2939,7 @@ namespace SpotifyVolumeKnob
                 }
                 DrawButtonPulses(g, id, dr, 7f, a);
 
-                float icx = dr.X + 24f;
+                float icx = dr.X + 22f;
                 float icy = dr.Y + dr.Height * 0.5f;
                 Color icCol = sel ? _accentShown : Gfx.Lerp(Color.FromArgb(255, 134, 138, 152), Color.White, hovT);
                 using (Pen ip = new Pen(Gfx.A(icCol, a), 1.45f))
@@ -2930,72 +2948,98 @@ namespace SpotifyVolumeKnob
                     ip.StartCap = LineCap.Round; ip.EndCap = LineCap.Round;
                     if (i == 0)
                     {
-                        using (GraphicsPath fr = Gfx.RoundRect(new RectangleF(icx - 8f, icy - 8f, 16f, 16f), 3f))
+                        using (GraphicsPath fr = Gfx.RoundRect(new RectangleF(icx - 7.5f, icy - 7.5f, 15f, 15f), 3f))
                             g.DrawPath(ip, fr);
-                        g.FillEllipse(ib, icx - 2.6f, icy - 2.6f, 5.2f, 5.2f);
+                        g.FillEllipse(ib, icx - 2.4f, icy - 2.4f, 4.8f, 4.8f);
                     }
                     else if (i == 1)
                     {
-                        g.DrawArc(ip, icx - 8f, icy - 8f, 16f, 16f, -35, 240);
-                        g.DrawArc(ip, icx - 4.5f, icy - 4.5f, 9f, 9f, 145, 210);
-                        g.FillEllipse(ib, icx - 1.7f, icy - 1.7f, 3.4f, 3.4f);
+                        g.DrawArc(ip, icx - 7.5f, icy - 7.5f, 15f, 15f, -35, 240);
+                        g.DrawArc(ip, icx - 4.2f, icy - 4.2f, 8.4f, 8.4f, 145, 210);
+                        g.FillEllipse(ib, icx - 1.6f, icy - 1.6f, 3.2f, 3.2f);
                     }
                     else
                     {
                         using (SolidBrush soft = new SolidBrush(Gfx.WithA(icCol, Gfx.Clamp((int)(64 * a), 0, 255))))
-                            g.FillEllipse(soft, icx - 9f, icy - 9f, 18f, 18f);
+                            g.FillEllipse(soft, icx - 8.5f, icy - 8.5f, 17f, 17f);
                         using (SolidBrush mid = new SolidBrush(Gfx.WithA(icCol, Gfx.Clamp((int)(128 * a), 0, 255))))
-                            g.FillEllipse(mid, icx - 5.5f, icy - 5.5f, 11f, 11f);
-                        g.FillEllipse(ib, icx - 2.4f, icy - 2.4f, 4.8f, 4.8f);
+                            g.FillEllipse(mid, icx - 5.2f, icy - 5.2f, 10.4f, 10.4f);
+                        g.FillEllipse(ib, icx - 2.2f, icy - 2.2f, 4.4f, 4.4f);
                     }
                 }
 
-                float tx = dr.X + 46f;
-                float tw = dr.Width - 82f;
+                float tx = dr.X + 44f;
+                float tw = dr.Width - 78f;
                 Color tCol = Gfx.A(sel ? Color.White : Color.FromArgb(255, 226, 228, 236), a);
                 Color sCol = Gfx.A(Color.FromArgb(255, 142, 146, 160), a);
-                Gfx.DrawCrispText(g, bgTitles[i], _fLabel, tCol, tx, dr.Y + 10f, _dpi);
+                Gfx.DrawCrispText(g, bgTitles[i], _fLabel, tCol, tx, dr.Y + 6f, _dpi);
                 using (StringFormat clip = new StringFormat(StringFormatFlags.NoWrap))
                 {
                     clip.Trimming = StringTrimming.EllipsisCharacter;
-                    Gfx.DrawCrispText(g, bgSubs[i], _fSub, sCol, new RectangleF(tx, dr.Y + 30f, tw, 18f), _dpi, clip);
+                    Gfx.DrawCrispText(g, bgSubs[i], _fSub, sCol, new RectangleF(tx, dr.Y + 24f, tw, 16f), _dpi, clip);
                 }
 
-                float rcx = dr.Right - 20f;
+                float rcx = dr.Right - 18f;
                 float rcy = dr.Y + dr.Height * 0.5f;
                 if (sel)
                 {
                     using (SolidBrush halo = new SolidBrush(Gfx.WithA(_accentShown, Gfx.Clamp((int)(62 * a), 0, 255))))
-                        g.FillEllipse(halo, rcx - 8f, rcy - 8f, 16f, 16f);
+                        g.FillEllipse(halo, rcx - 7.5f, rcy - 7.5f, 15f, 15f);
                     using (SolidBrush dot = new SolidBrush(Gfx.A(_accentShown, a)))
-                        g.FillEllipse(dot, rcx - 4.2f, rcy - 4.2f, 8.4f, 8.4f);
+                        g.FillEllipse(dot, rcx - 4f, rcy - 4f, 8f, 8f);
                 }
                 else
                 {
                     using (Pen ring = new Pen(Gfx.A(Color.FromArgb(255, 76, 78, 92), a), 1.35f))
-                        g.DrawEllipse(ring, rcx - 4.5f, rcy - 4.5f, 9f, 9f);
+                        g.DrawEllipse(ring, rcx - 4.2f, rcy - 4.2f, 8.4f, 8.4f);
                 }
             }
 
-            float slTop = bgWell.Bottom + 14f;
-            DrawDivider(g, cBg.X + 16f, slTop - 6f, cBg.Width - 32f, a);
-            Gfx.DrawCrispText(g, Lang.T("lbl.fs.bgopacity"), _fLabel, Color.FromArgb((int)(255 * a), 232, 234, 240), cBg.X + 16f, slTop + 4f, _dpi);
+            float slTop = bgWell.Bottom + 10f;
+            DrawDivider(g, cBg.X + 16f, slTop - 5f, cBg.Width - 32f, a);
+            Gfx.DrawCrispText(g, Lang.T("lbl.fs.bgopacity"), _fLabel, Color.FromArgb((int)(255 * a), 232, 234, 240), cBg.X + 16f, slTop + 2f, _dpi);
             string opTxt = _settings.FullscreenBgOpacityPercent.ToString() + "%";
             using (StringFormat rsf = new StringFormat(StringFormatFlags.NoWrap))
             {
                 rsf.Alignment = StringAlignment.Far;
                 rsf.LineAlignment = StringAlignment.Center;
                 Gfx.DrawCrispText(g, opTxt, _fPill, Color.FromArgb((int)(255 * a), 192, 196, 210),
-                    new RectangleF(cBg.Right - 72f, slTop + 3f, 56f, 20f), _dpi, rsf);
+                    new RectangleF(cBg.Right - 72f, slTop + 1f, 56f, 20f), _dpi, rsf);
             }
-            _fsBgOpacityRect = new RectangleF(cBg.X + 16f, slTop + 34f, cBg.Width - 32f, 6f);
+            _fsBgOpacityRect = new RectangleF(cBg.X + 16f, slTop + 28f, cBg.Width - 32f, 6f);
             float opT = (_settings.FullscreenBgOpacityPercent - 15f) / 85f;
             DrawSlider(g, "slider:fsbgopacity", _fsBgOpacityRect, opT, a);
 
             y = cBg.Bottom + gap;
 
-            // 3. Clean Launch Fullscreen action pill
-            DrawPill(g, "btn:fslaunch", new RectangleF(body.X, y, body.Width, 40f), Lang.T("btn.fs.launch"), false, true, a, null);
+            // 3. AUTO SCREENSAVER (Idle Fullscreen toggle + delay minutes slider)
+            RectangleF cIdle = new RectangleF(body.X, y, body.Width, HdrH + 44f + 50f);
+            LiquidGlass.DrawBentoCard(g, cIdle, 10f, a);
+            DrawCardHeader(g, cIdle, Lang.T("sec.fs.idle"), a);
+
+            DrawToggleRow(g, "tog:idlefs", cIdle.X + 16f, cIdle.Y + HdrH + 4f, cIdle.Width - 32f,
+                Lang.T("opt.fs.idle"), Lang.T("opt.fs.idle.sub"), _togIdleFs, a, 36f);
+
+            float idleSlTop = cIdle.Y + HdrH + 46f;
+            float idleA = _settings.IdleFullscreenEnabled ? a : a * 0.42f;
+            DrawDivider(g, cIdle.X + 16f, idleSlTop - 4f, cIdle.Width - 32f, a * 0.85f);
+            Gfx.DrawCrispText(g, Lang.T("lbl.fs.idledelay"), _fLabel, Color.FromArgb((int)(255 * idleA), 232, 234, 240), cIdle.X + 16f, idleSlTop + 2f, _dpi);
+            string minTxt = Lang.F("lbl.fs.mins", _settings.IdleFullscreenMinutes);
+            using (StringFormat rsf = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                rsf.Alignment = StringAlignment.Far;
+                rsf.LineAlignment = StringAlignment.Center;
+                Gfx.DrawCrispText(g, minTxt, _fPill, Color.FromArgb((int)(255 * idleA), 192, 196, 210),
+                    new RectangleF(cIdle.Right - 96f, idleSlTop + 1f, 80f, 20f), _dpi, rsf);
+            }
+            _fsIdleMinRect = new RectangleF(cIdle.X + 16f, idleSlTop + 28f, cIdle.Width - 32f, 6f);
+            float minT = (_settings.IdleFullscreenMinutes - 1f) / 29f;
+            DrawSlider(g, "slider:fsidlemin", _fsIdleMinRect, minT, idleA);
+
+            y = cIdle.Bottom + gap;
+
+            // 4. Clean Launch Fullscreen action pill
+            DrawPill(g, "btn:fslaunch", new RectangleF(body.X, y, body.Width, 38f), Lang.T("btn.fs.launch"), false, true, a, null);
         }
 
         private void DrawStyleTab(Graphics g, RectangleF body, float a)

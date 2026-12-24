@@ -11,9 +11,9 @@ if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
 New-Item -ItemType Directory -Path $stageDir | Out-Null
 
 $icoPath = Join-Path $stageDir "app.ico"
-$stageExe = Join-Path $stageDir "SpotifyVolumeKnob.exe"
-$outExe = Join-Path $root "SpotifyVolumeKnob.exe"
-$zipPath = Join-Path $root "SpotifyVolumeKnob-Portable.zip"
+$stageExe = Join-Path $stageDir "Audial.exe"
+$outExe = Join-Path $root "Audial.exe"
+$zipPath = Join-Path $root "Audial-Portable.zip"
 
 # Generate multi-resolution Audial C1 app.ico inside staging folder
 Add-Type -AssemblyName System.Drawing
@@ -237,7 +237,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "Compilation failed with exit code $LASTEXITCODE"
 }
 
-# Remove temp icon before zipping so ZIP only contains SpotifyVolumeKnob.exe + README.txt
+# Remove temp icon before zipping so ZIP only contains Audial.exe + README.txt
 Remove-Item $icoPath -Force
 Copy-Item (Join-Path $root "README.txt") (Join-Path $stageDir "README.txt") -Force
 
@@ -253,12 +253,13 @@ try {
         Copy-Item $stageExe $outExe -Force -ErrorAction Stop
     } catch {
         # Move locked exe out to %TEMP% (NTFS rename succeeds even on mapped executables)
-        $tempOld = Join-Path $env:TEMP ("svk_old_" + [Guid]::NewGuid().ToString("N") + ".exe")
+        $tempOld = Join-Path $env:TEMP ("audial_old_" + [Guid]::NewGuid().ToString("N") + ".exe")
         Move-Item $outExe $tempOld -Force -ErrorAction Stop
         Copy-Item $stageExe $outExe -Force -ErrorAction Stop
     }
     # Clean up any leftover old exe variants so only ONE version exists in the folder
-    Get-ChildItem -Path $root -Filter "SpotifyVolumeKnob-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -Path $root -Filter "Audial-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -Path $root -Filter "SpotifyVolumeKnob*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
     # Keep version.json in sync with the built executable (used as auto-update manifest fallback)
     $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($outExe)
@@ -268,8 +269,8 @@ try {
 {
   "version": "$verShort",
   "tag": "v$verShort",
-  "asset": "SpotifyVolumeKnob.exe",
-  "url": "https://github.com/SplxtSmly/Audial/releases/download/v$verShort/SpotifyVolumeKnob.exe",
+  "asset": "Audial.exe",
+  "url": "https://github.com/SplxtSmly/Audial/releases/download/v$verShort/Audial.exe",
   "sha256": "$sha256"
 }
 "@

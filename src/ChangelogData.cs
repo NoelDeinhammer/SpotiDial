@@ -31,7 +31,11 @@ namespace SpotifyVolumeKnob
             get
             {
                 string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-                return Path.Combine(Path.Combine(appData, "SpotiDial"), "pending_whatsnew.txt");
+                string audialPath = Path.Combine(Path.Combine(appData, "Audial"), "pending_whatsnew.txt");
+                if (File.Exists(audialPath)) return audialPath;
+                string legacyPath = Path.Combine(Path.Combine(appData, "SpotiDial"), "pending_whatsnew.txt");
+                if (File.Exists(legacyPath)) return legacyPath;
+                return audialPath;
             }
         }
 
@@ -289,6 +293,20 @@ namespace SpotifyVolumeKnob
             bool de = (Lang.Current == "de");
             Version curVer = AppUpdater.CurrentVersion;
             List<ChangelogEntry> list = new List<ChangelogEntry>();
+
+            Add(list, "v3.5.0", "2026-12-24",
+                de ? "Auto-Screensaver (Idle Fullscreen) & Audial.exe Migration" : "Auto Screensaver (Idle Fullscreen) & Audial.exe Migration",
+                de ? new string[]
+                {
+                    "Neuer Auto-Screensaver im Fullscreen-Tab: Blendet nach einstellbarer Inaktivität (1-30 Min.) sanft ins Vollbild ein, solange Spotify läuft",
+                    "Mehrstufige Kino-Einblendung ohne schwarzes Aufblitzen + sofortiges sanftes Ausblenden bei Mausbewegung oder Tastendruck",
+                    "Saubere Migration auf Audial.exe, %AppData%\\Audial\\settings.ini und Windows-Autostart-Eintrag 'Audial' ohne Einstellungsverlust"
+                } : new string[]
+                {
+                    "New Auto Screensaver (Idle Fullscreen) in Fullscreen settings with configurable delay (1-30 min) while Spotify is playing",
+                    "Staged cinematic fade-in animation (no abrupt pop or flash) with instant smooth fade-out on mouse movement or key press",
+                    "Clean migration to Audial.exe, %AppData%\\Audial\\settings.ini, and Windows startup entry 'Audial' preserving all existing settings"
+                }, curVer);
 
             Add(list, "v3.4.0", "2026-12-22",
                 de ? "Audial Rebrand & dynamisches neues Logo" : "Audial Rebrand & Dynamic New Logo",

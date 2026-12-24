@@ -477,7 +477,7 @@ namespace SpotifyVolumeKnob
                     System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
                     string cacheDir = System.IO.Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "SpotiDial", "fonts");
+                        "Audial", "fonts");
                     System.IO.Directory.CreateDirectory(cacheDir);
 
                     _privateFonts = new PrivateFontCollection();

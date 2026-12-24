@@ -313,6 +313,11 @@ namespace SpotifyVolumeKnob
             Add("fs.bg.atmospheric", "Atmospheric Blur", "Atmosphärischer Blur");
             Add("fs.bg.atmospheric.sub", "Partially transparent artwork with strong blur for a soft atmospheric backdrop", "Leicht transparentes Cover mit starkem Blur für weiche Atmosphäre");
             Add("lbl.fs.bgopacity", "Backdrop intensity", "Hintergrund-Intensität");
+            Add("sec.fs.idle", "AUTO SCREENSAVER", "AUTO-BILDSCHIRMSCHONER");
+            Add("opt.fs.idle", "Auto Fullscreen when idle", "Auto-Vollbild bei Inaktivität");
+            Add("opt.fs.idle.sub", "Gently fade into Fullscreen while Spotify plays and you are away; closes on mouse or key", "Blendet sanft ins Vollbild ein, wenn Spotify läuft und du inaktiv bist; schließt bei Maus/Taste");
+            Add("lbl.fs.idledelay", "Start after", "Starten nach");
+            Add("lbl.fs.mins", "{0} min", "{0} Min.");
             Add("btn.fs.launch", "Open Fullscreen (F11)", "Vollbild öffnen (F11)");
 
             Add("ctx.overlay.title", "Overlay", "Overlay");

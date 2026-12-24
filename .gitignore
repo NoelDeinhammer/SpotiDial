@@ -1,4 +1,7 @@
 # Build outputs (published via GitHub Releases)
+Audial.exe
+Audial-*.exe
+Audial-Portable.zip
 SpotifyVolumeKnob.exe
 SpotifyVolumeKnob-*.exe
 SpotifyVolumeKnob-Portable.zip
