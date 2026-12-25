@@ -440,6 +440,8 @@ namespace SpotifyVolumeKnob
 
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_LAYERED = 0x00080000;
+        private const uint LWA_ALPHA = 0x00000002;
         private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_FRAMECHANGED = 0x0020;
 
@@ -448,6 +450,44 @@ namespace SpotifyVolumeKnob
 
         [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
         private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+
+        public static bool BeginInvisibleWindow(IntPtr hwnd, out int prevExStyle)
+        {
+            prevExStyle = 0;
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+            try
+            {
+                prevExStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+                if ((prevExStyle & WS_EX_LAYERED) == 0)
+                {
+                    SetWindowLong(hwnd, GWL_EXSTYLE, prevExStyle | WS_EX_LAYERED);
+                }
+                SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static void EndInvisibleWindow(IntPtr hwnd, int prevExStyle)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+            try
+            {
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                if ((prevExStyle & WS_EX_LAYERED) == 0)
+                {
+                    SetWindowLong(hwnd, GWL_EXSTYLE, prevExStyle);
+                }
+            }
+            catch { }
+        }
 
         public static bool SetClickThrough(IntPtr hwnd, bool enable)
         {

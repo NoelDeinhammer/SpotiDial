@@ -327,20 +327,15 @@ namespace SpotifyVolumeKnob
 
                     if (!invokedUia)
                     {
-                        bool sentShortcut = SendSpotifyShortcut(0x11, 0, 0x53); // Ctrl + S fallback
-                        if (sentShortcut) Thread.Sleep(95);
-
+                        // Never pop Spotify's window up on screen: fall back cleanly to silent Windows SMTC
                         GlobalSystemMediaTransportControlsSessionManager mgr = AwaitWinRt(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
                         if (mgr != null)
                         {
                             GlobalSystemMediaTransportControlsSession session = FindSpotifySmtcSession(mgr);
                             if (session != null)
                             {
-                                if (!sentShortcut)
-                                {
-                                    AwaitWinRt(session.TryChangeShuffleActiveAsync(desiredMode != ShuffleModeState.Off));
-                                    Thread.Sleep(70);
-                                }
+                                AwaitWinRt(session.TryChangeShuffleActiveAsync(desiredMode != ShuffleModeState.Off));
+                                Thread.Sleep(70);
                                 st = ReadExtrasFromSession(session);
                                 if (st.HasSession)
                                 {
@@ -438,120 +433,123 @@ namespace SpotifyVolumeKnob
                         IntPtr spotifyHwnd = FindSpotifyWindow();
                         if (spotifyHwnd != IntPtr.Zero && Native.IsWindow(spotifyHwnd))
                         {
-                            IntPtr prevFg = Native.GetForegroundWindow();
-                            bool alreadyFg = (prevFg == spotifyHwnd);
-                            bool wasMinimized = Native.IsIconic(spotifyHwnd);
+                            // Primary path: invoke Spotify's real Like button directly via UI Automation
+                            // (zero focus steal, zero window restore/minimize flicker!).
+                            bool uiaHandled = TryInvokeSpotifyLikeButton(spotifyHwnd, expectedTitle, desiredLiked, out ok, out afterKnown, out afterLiked);
 
-                            bool beforeKnown = false;
-                            bool beforeLiked = false;
-                            TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, false, out beforeKnown, out beforeLiked);
-
-                            // If Spotify is already in the exact state the user clicked toward, sync without inverting!
-                            if (desiredLiked.HasValue && beforeKnown && beforeLiked == desiredLiked.Value)
+                            if (!uiaHandled)
                             {
-                                ok = true;
-                                afterKnown = true;
-                                afterLiked = beforeLiked;
-                            }
-                            else
-                            {
-                                uint curTid = Native.GetCurrentThreadId();
-                                uint fgPid;
-                                uint fgTid = (prevFg != IntPtr.Zero) ? Native.GetWindowThreadProcessId(prevFg, out fgPid) : 0;
-                                uint spPid;
-                                uint spTid = Native.GetWindowThreadProcessId(spotifyHwnd, out spPid);
+                                IntPtr prevFg = Native.GetForegroundWindow();
+                                bool alreadyFg = (prevFg == spotifyHwnd);
+                                bool wasMinimized = Native.IsIconic(spotifyHwnd);
 
-                                if (!alreadyFg)
-                                {
-                                    if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, true);
-                                    if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, true);
-                                    try
-                                    {
-                                        if (wasMinimized)
-                                        {
-                                            Native.ShowWindow(spotifyHwnd, Native.SW_RESTORE);
-                                            Thread.Sleep(60);
-                                        }
-                                        Native.SetForegroundWindow(spotifyHwnd);
-                                    }
-                                    finally
-                                    {
-                                        if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, false);
-                                        if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, false);
-                                    }
-                                    Thread.Sleep(50);
-                                }
-
-                                // If Spotify was minimized, Chromium's DOM may have been frozen on an older track;
-                                // give it a brief moment after restore to reflect the live song before toggling!
-                                if (wasMinimized && !beforeKnown)
-                                {
-                                    for (int r = 0; r < 2 && !beforeKnown; r++)
-                                    {
-                                        TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, true, out beforeKnown, out beforeLiked);
-                                        if (!beforeKnown) Thread.Sleep(75);
-                                    }
-                                }
+                                bool beforeKnown = false;
+                                bool beforeLiked = false;
+                                TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, false, out beforeKnown, out beforeLiked);
 
                                 if (desiredLiked.HasValue && beforeKnown && beforeLiked == desiredLiked.Value)
                                 {
-                                    // Track was already in the desired state in Spotify — do NOT accidentally toggle it off!
                                     ok = true;
                                     afterKnown = true;
                                     afterLiked = beforeLiked;
                                 }
                                 else
                                 {
-                                    Native.SendKeyCombo(0x12, 0x10, 0x42); // Alt + Shift + B
-                                    ok = true;
+                                    uint curTid = Native.GetCurrentThreadId();
+                                    uint fgPid;
+                                    uint fgTid = (prevFg != IntPtr.Zero) ? Native.GetWindowThreadProcessId(prevFg, out fgPid) : 0;
+                                    uint spPid;
+                                    uint spTid = Native.GetWindowThreadProcessId(spotifyHwnd, out spPid);
 
-                                    if (wasMinimized)
+                                    int prevEx = 0;
+                                    bool hidWindow = false;
+                                    try
                                     {
-                                        // While restored, wait briefly for Spotify DOM to reflect toggle before re-minimizing
-                                        int[] waits = new int[] { 80, 90, 110 };
-                                        for (int w = 0; w < waits.Length; w++)
+                                        if (!alreadyFg)
                                         {
-                                            Thread.Sleep(waits[w]);
-                                            if (TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, true, out afterKnown, out afterLiked) &&
-                                                afterKnown && (!beforeKnown || afterLiked != beforeLiked))
+                                            // Keep Spotify 100% invisible while briefly routing Alt+Shift+B so it NEVER flashes/pops up!
+                                            hidWindow = Native.BeginInvisibleWindow(spotifyHwnd, out prevEx);
+                                            if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, true);
+                                            if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, true);
+                                            try
                                             {
-                                                break;
+                                                if (wasMinimized)
+                                                {
+                                                    Native.ShowWindow(spotifyHwnd, Native.SW_RESTORE);
+                                                    Thread.Sleep(110);
+                                                }
+                                                Native.SetForegroundWindow(spotifyHwnd);
+                                            }
+                                            finally
+                                            {
+                                                if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, false);
+                                                if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, false);
+                                            }
+                                            Thread.Sleep(70);
+                                        }
+
+                                        if (wasMinimized && !beforeKnown)
+                                        {
+                                            for (int r = 0; r < 2 && !beforeKnown; r++)
+                                            {
+                                                TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, true, out beforeKnown, out beforeLiked);
+                                                if (!beforeKnown) Thread.Sleep(75);
+                                            }
+                                        }
+
+                                        if (desiredLiked.HasValue && beforeKnown && beforeLiked == desiredLiked.Value)
+                                        {
+                                            ok = true;
+                                            afterKnown = true;
+                                            afterLiked = beforeLiked;
+                                        }
+                                        else
+                                        {
+                                            Native.SendKeyCombo(0x12, 0x10, 0x42); // Alt + Shift + B
+                                            ok = true;
+
+                                            int[] waits = wasMinimized ? new int[] { 100, 120, 150 } : new int[] { 80, 110, 150 };
+                                            for (int w = 0; w < waits.Length; w++)
+                                            {
+                                                Thread.Sleep(waits[w]);
+                                                bool k, l;
+                                                if (TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, true, out k, out l) && k)
+                                                {
+                                                    if (!beforeKnown || l != beforeLiked)
+                                                    {
+                                                        afterKnown = true;
+                                                        afterLiked = l;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (!alreadyFg)
+                                        {
+                                            if (!wasMinimized && !(desiredLiked.HasValue && beforeKnown && beforeLiked == desiredLiked.Value))
+                                            {
+                                                Thread.Sleep(55);
+                                            }
+                                            if (wasMinimized)
+                                            {
+                                                Native.ShowWindow(spotifyHwnd, Native.SW_MINIMIZE);
+                                            }
+                                            if (prevFg != IntPtr.Zero && Native.IsWindow(prevFg))
+                                            {
+                                                uint pPid;
+                                                uint pTid = Native.GetWindowThreadProcessId(prevFg, out pPid);
+                                                if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, true);
+                                                try { Native.SetForegroundWindow(prevFg); }
+                                                finally { if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, false); }
                                             }
                                         }
                                     }
-                                }
-
-                                if (!alreadyFg)
-                                {
-                                    if (!wasMinimized && !(desiredLiked.HasValue && beforeKnown && beforeLiked == desiredLiked.Value))
+                                    finally
                                     {
-                                        Thread.Sleep(55);
-                                    }
-                                    if (wasMinimized)
-                                    {
-                                        Native.ShowWindow(spotifyHwnd, Native.SW_MINIMIZE);
-                                    }
-                                    if (prevFg != IntPtr.Zero && Native.IsWindow(prevFg))
-                                    {
-                                        uint pPid;
-                                        uint pTid = Native.GetWindowThreadProcessId(prevFg, out pPid);
-                                        if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, true);
-                                        try { Native.SetForegroundWindow(prevFg); }
-                                        finally { if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, false); }
-                                    }
-                                }
-
-                                if (!wasMinimized && !afterKnown)
-                                {
-                                    // Spotify stays readable in background via cached UIA (~0ms per check)
-                                    int[] waits = new int[] { 65, 90, 120, 160 };
-                                    for (int w = 0; w < waits.Length; w++)
-                                    {
-                                        Thread.Sleep(waits[w]);
-                                        if (TryReadSpotifyLikeState(spotifyHwnd, expectedTitle, true, out afterKnown, out afterLiked) &&
-                                            afterKnown && (!beforeKnown || afterLiked != beforeLiked))
+                                        if (hidWindow)
                                         {
-                                            break;
+                                            Native.EndInvisibleWindow(spotifyHwnd, prevEx);
                                         }
                                     }
                                 }
@@ -726,6 +724,204 @@ namespace SpotifyVolumeKnob
                 catch { }
             }
             return false;
+        }
+
+        private static bool TryParseLikeButtonState(AutomationElement likeBtn, out bool isLiked)
+        {
+            isLiked = false;
+            if (likeBtn == null) return false;
+            try
+            {
+                object pat;
+                if (likeBtn.TryGetCurrentPattern(TogglePattern.Pattern, out pat) && pat is TogglePattern)
+                {
+                    ToggleState ts = ((TogglePattern)pat).Current.ToggleState;
+                    isLiked = (ts == ToggleState.On);
+                    return true;
+                }
+                string likeCls = likeBtn.Current.ClassName ?? "";
+                string likeName = likeBtn.Current.Name ?? "";
+
+                if (ContainsIgnoreCase(likeCls, "bright-accent") ||
+                    ContainsIgnoreCase(likeCls, "addButton-active") ||
+                    ContainsIgnoreCase(likeCls, "--active"))
+                {
+                    isLiked = true;
+                    return true;
+                }
+                if (ContainsIgnoreCase(likeCls, "subdued"))
+                {
+                    isLiked = false;
+                    return true;
+                }
+                if (ContainsIgnoreCase(likeName, "remove") ||
+                    ContainsIgnoreCase(likeName, "entfernen") ||
+                    ContainsIgnoreCase(likeName, "add to playlist") ||
+                    ContainsIgnoreCase(likeName, "zur playlist") ||
+                    ContainsIgnoreCase(likeName, "saved") ||
+                    ContainsIgnoreCase(likeName, "gespeichert"))
+                {
+                    isLiked = true;
+                    return true;
+                }
+                if (ContainsIgnoreCase(likeName, "add to liked") ||
+                    ContainsIgnoreCase(likeName, "zu lieblingssongs") ||
+                    ContainsIgnoreCase(likeName, "save to") ||
+                    ContainsIgnoreCase(likeName, "als lieblingssong") ||
+                    ContainsIgnoreCase(likeName, "speichern"))
+                {
+                    isLiked = false;
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool TryInvokeSpotifyLikeButton(IntPtr hwnd, string expectedTitle, bool? desiredLiked, out bool ok, out bool afterKnown, out bool afterLiked)
+        {
+            ok = false;
+            afterKnown = false;
+            afterLiked = false;
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) return false;
+
+            bool invoked = false;
+            bool beforeKnown = false;
+            bool beforeLiked = false;
+
+            lock (_uiaLock)
+            {
+                try
+                {
+                    AutomationElement widget = EnsureSpotifyNowPlayingWidget(hwnd, true);
+                    if (widget == null) return false;
+
+                    if (!string.IsNullOrEmpty(expectedTitle))
+                    {
+                        string widgetName = "";
+                        try { widgetName = widget.Current.Name ?? ""; } catch { }
+                        string needle = expectedTitle.Trim().Replace('\u2019', '\'');
+                        string hay = widgetName.Replace('\u2019', '\'');
+                        if (hay.Length > 0 && needle.Length > 0 &&
+                            hay.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            int cut = Math.Min(needle.Length, 10);
+                            if (cut < 4 || hay.IndexOf(needle.Substring(0, cut), StringComparison.OrdinalIgnoreCase) < 0)
+                            {
+                                return false;
+                            }
+                        }
+                    }
+
+                    Condition condBtns = new OrCondition(
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox));
+
+                    AutomationElementCollection btns = widget.FindAll(TreeScope.Descendants, condBtns);
+                    if (btns == null || btns.Count == 0)
+                    {
+                        ClearUiaCache();
+                        return false;
+                    }
+
+                    AutomationElement likeBtn = null;
+                    for (int i = 0; i < btns.Count; i++)
+                    {
+                        AutomationElement b = btns[i];
+                        string cls = "";
+                        string nm = "";
+                        try { cls = b.Current.ClassName ?? ""; nm = b.Current.Name ?? ""; }
+                        catch { continue; }
+
+                        if (ContainsIgnoreCase(cls, "coverArt") ||
+                            ContainsIgnoreCase(cls, "spicetify") ||
+                            ContainsIgnoreCase(cls, "SpicyLyrics") ||
+                            ContainsIgnoreCase(cls, "custom") ||
+                            ContainsIgnoreCase(cls, "context-item-link"))
+                            continue;
+
+                        if (ContainsIgnoreCase(nm, "ausblenden") ||
+                            ContainsIgnoreCase(nm, "hide") ||
+                            ContainsIgnoreCase(nm, "dislike") ||
+                            ContainsIgnoreCase(nm, "ansicht") ||
+                            ContainsIgnoreCase(nm, "expand") ||
+                            ContainsIgnoreCase(nm, "collapse") ||
+                            ContainsIgnoreCase(nm, "miniplayer") ||
+                            ContainsIgnoreCase(nm, "picture-in-picture") ||
+                            ContainsIgnoreCase(nm, "bild-in-bild"))
+                            continue;
+
+                        if (ContainsIgnoreCase(cls, "addButton") || ContainsIgnoreCase(cls, "heart"))
+                        {
+                            likeBtn = b;
+                            break;
+                        }
+                        likeBtn = b;
+                    }
+
+                    if (likeBtn == null) return false;
+
+                    beforeKnown = TryParseLikeButtonState(likeBtn, out beforeLiked);
+                    if (desiredLiked.HasValue && beforeKnown && beforeLiked == desiredLiked.Value)
+                    {
+                        ok = true;
+                        afterKnown = true;
+                        afterLiked = beforeLiked;
+                        return true;
+                    }
+
+                    object pat;
+                    if (likeBtn.TryGetCurrentPattern(TogglePattern.Pattern, out pat) && pat is TogglePattern)
+                    {
+                        ((TogglePattern)pat).Toggle();
+                        invoked = true;
+                    }
+                    else if (likeBtn.TryGetCurrentPattern(InvokePattern.Pattern, out pat) && pat is InvokePattern)
+                    {
+                        ((InvokePattern)pat).Invoke();
+                        invoked = true;
+                    }
+                    else if (beforeKnown && !beforeLiked &&
+                             likeBtn.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pat) && pat is ExpandCollapsePattern)
+                    {
+                        // Modern Spotify Desktop uses ExpandCollapsePattern on the "Add to Liked Songs" button
+                        ((ExpandCollapsePattern)pat).Expand();
+                        invoked = true;
+                    }
+                }
+                catch (ElementNotAvailableException)
+                {
+                    ClearUiaCache();
+                    return false;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            if (!invoked) return false;
+            ok = true;
+
+            int[] waits = new int[] { 70, 100, 140, 190 };
+            for (int w = 0; w < waits.Length; w++)
+            {
+                Thread.Sleep(waits[w]);
+                bool k, l;
+                if (TryReadSpotifyLikeState(hwnd, expectedTitle, true, out k, out l) && k)
+                {
+                    if (!beforeKnown || l != beforeLiked)
+                    {
+                        afterKnown = true;
+                        afterLiked = l;
+                        return true;
+                    }
+                }
+            }
+
+            // Do NOT return stale beforeLiked as afterKnown=true; keep optimistic UI state while Spotify syncs!
+            afterKnown = false;
+            return true;
         }
 
         /// <summary>
@@ -1024,44 +1220,57 @@ namespace SpotifyVolumeKnob
                     uint spPid;
                     uint spTid = Native.GetWindowThreadProcessId(spotifyHwnd, out spPid);
 
-                    if (!alreadyFg)
+                    int prevEx = 0;
+                    bool hidWindow = false;
+                    try
                     {
-                        if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, true);
-                        if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, true);
-                        try
+                        if (!alreadyFg)
                         {
+                            hidWindow = Native.BeginInvisibleWindow(spotifyHwnd, out prevEx);
+                            if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, true);
+                            if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, true);
+                            try
+                            {
+                                if (wasMinimized)
+                                {
+                                    Native.ShowWindow(spotifyHwnd, Native.SW_RESTORE);
+                                    Thread.Sleep(55);
+                                }
+                                Native.SetForegroundWindow(spotifyHwnd);
+                            }
+                            finally
+                            {
+                                if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, false);
+                                if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, false);
+                            }
+                            Thread.Sleep(50);
+                        }
+
+                        if (mod2 != 0) Native.SendKeyCombo(mod1, mod2, vk);
+                        else Native.SendKeyCombo(mod1, vk);
+
+                        if (!alreadyFg)
+                        {
+                            Thread.Sleep(55);
                             if (wasMinimized)
                             {
-                                Native.ShowWindow(spotifyHwnd, Native.SW_RESTORE);
-                                Thread.Sleep(55);
+                                Native.ShowWindow(spotifyHwnd, Native.SW_MINIMIZE);
                             }
-                            Native.SetForegroundWindow(spotifyHwnd);
+                            if (prevFg != IntPtr.Zero && Native.IsWindow(prevFg))
+                            {
+                                uint pPid;
+                                uint pTid = Native.GetWindowThreadProcessId(prevFg, out pPid);
+                                if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, true);
+                                try { Native.SetForegroundWindow(prevFg); }
+                                finally { if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, false); }
+                            }
                         }
-                        finally
-                        {
-                            if (spTid != 0 && spTid != curTid) Native.AttachThreadInput(curTid, spTid, false);
-                            if (fgTid != 0 && fgTid != curTid) Native.AttachThreadInput(curTid, fgTid, false);
-                        }
-                        Thread.Sleep(50);
                     }
-
-                    if (mod2 != 0) Native.SendKeyCombo(mod1, mod2, vk);
-                    else Native.SendKeyCombo(mod1, vk);
-
-                    if (!alreadyFg)
+                    finally
                     {
-                        Thread.Sleep(55);
-                        if (wasMinimized)
+                        if (hidWindow)
                         {
-                            Native.ShowWindow(spotifyHwnd, Native.SW_MINIMIZE);
-                        }
-                        if (prevFg != IntPtr.Zero && Native.IsWindow(prevFg))
-                        {
-                            uint pPid;
-                            uint pTid = Native.GetWindowThreadProcessId(prevFg, out pPid);
-                            if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, true);
-                            try { Native.SetForegroundWindow(prevFg); }
-                            finally { if (pTid != 0 && pTid != curTid) Native.AttachThreadInput(curTid, pTid, false); }
+                            Native.EndInvisibleWindow(spotifyHwnd, prevEx);
                         }
                     }
                     return true;

@@ -3399,7 +3399,7 @@ namespace SpotifyVolumeKnob
                     if (evLike != null) evLike(key, nowLiked);
                 }
                 int gen = ++_likeReqGen;
-                _likeHoldUntilMs = _clock.Elapsed.TotalMilliseconds + 1200.0;
+                _likeHoldUntilMs = _clock.Elapsed.TotalMilliseconds + 2600.0;
                 MediaController.ToggleLikeAsync(title, desiredLiked, delegate(bool ok, bool likedKnown, bool realLiked)
                 {
                     try
@@ -3409,9 +3409,9 @@ namespace SpotifyVolumeKnob
                             BeginInvoke(new Action(delegate
                             {
                                 if (IsDisposed || gen != _likeReqGen) return;
-                                _likeHoldUntilMs = 0;
                                 if (likedKnown && key != null)
                                 {
+                                    _likeHoldUntilMs = 0;
                                     bool changed = realLiked ? _likedTracks.Add(key) : _likedTracks.Remove(key);
                                     if (realLiked && changed) _heartPopVel = 5.4f;
                                     Action<string, bool> ev2 = LikeStateChanged;
