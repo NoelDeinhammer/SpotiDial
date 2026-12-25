@@ -294,6 +294,20 @@ namespace SpotifyVolumeKnob
             Version curVer = AppUpdater.CurrentVersion;
             List<ChangelogEntry> list = new List<ChangelogEntry>();
 
+            Add(list, "v3.5.1", "2026-12-25",
+                de ? "Stiller Heart-, Shuffle- & Repeat-Fix (kein Spotify-Popup)" : "Silent Heart, Shuffle & Repeat Fix (No Spotify Popup)",
+                de ? new string[]
+                {
+                    "Heart-Button unterstützt jetzt Spotifys ExpandCollapsePattern direkt im Hintergrund und bleibt sofort rot",
+                    "Spotify poppt beim Drücken von Heart, Shuffle oder Repeat nicht mehr kurz auf dem Bildschirm auf",
+                    "Shuffle-Fallback nutzt jetzt stilles Windows SMTC statt Fenster-Restore"
+                } : new string[]
+                {
+                    "Heart button now supports Spotify's ExpandCollapsePattern directly in the background and stays red immediately",
+                    "Prevented Spotify from popping up or flashing on screen when clicking Heart, Shuffle, or Repeat",
+                    "Shuffle fallback now uses silent Windows SMTC instead of restoring the Spotify window"
+                }, curVer);
+
             Add(list, "v3.5.0", "2026-12-24",
                 de ? "Auto-Screensaver (Idle Fullscreen) & Audial.exe Migration" : "Auto Screensaver (Idle Fullscreen) & Audial.exe Migration",
                 de ? new string[]

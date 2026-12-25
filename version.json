@@ -1,7 +1,7 @@
 {
-  "version": "3.5.0",
-  "tag": "v3.5.0",
+  "version": "3.5.1",
+  "tag": "v3.5.1",
   "asset": "Audial.exe",
-  "url": "https://github.com/SplxtSmly/Audial/releases/download/v3.5.0/Audial.exe",
-  "sha256": "fdd5097347b4c4cb1d1d7dfbf25dd13bcb13caf9389d99faab79c0e93f08304f"
+  "url": "https://github.com/SplxtSmly/Audial/releases/download/v3.5.1/Audial.exe",
+  "sha256": "6e396e676cd88450bdbce14caf059ca92ff105d5e109b2f259a2f6ecf5504d64"
 }
